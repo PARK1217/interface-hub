@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from sqlalchemy import case, desc, func, select
 from sqlalchemy.orm import Session
 
+from app.agents.tracing import cost_usd
 from app.api.deps import get_db, require_role
 from app.core.time import now_kst
 from app.models import AgentRun, AgentStep, UserRole
@@ -52,6 +53,7 @@ class RunOut(BaseModel):
     duration_ms: int | None
     llm_calls: int = 0
     unpriced_llm_calls: int = 0   # 토큰은 있는데 단가·환율이 없어 비용 NULL 인 호출 수 → "단가 확인 필요"
+    total_cost_usd: float | None = None  # 환율이 없어도 달러로 보여 줌. 단가 모르는 호출이 있으면 None
     error: str | None
 
 
@@ -68,6 +70,7 @@ class StepOut(BaseModel):
     input_tokens: int | None
     output_tokens: int | None
     cost_krw: Decimal | None
+    cost_usd: float | None = None
     latency_ms: int | None
     started_at: datetime
     error: str | None
@@ -87,6 +90,7 @@ class UsageRow(BaseModel):
     output_tokens: int
     cost_krw: Decimal | None      # 단가 있는 호출만 합산. 전부 없으면 None
     unpriced_calls: int
+    cost_usd: float | None = None  # 이 모델의 달러 비용(단가를 모르면 None)
 
 
 class UsageOut(BaseModel):
@@ -97,33 +101,38 @@ class UsageOut(BaseModel):
     total_input_tokens: int
     total_output_tokens: int
     total_cost_krw: Decimal
+    total_cost_usd: float = 0.0   # 단가를 아는 행만 합산
 
 
-def _llm_counts(db: Session, run_ids: list[uuid.UUID]) -> dict[uuid.UUID, tuple[int, int]]:
+def _llm_counts(db: Session, run_ids: list[uuid.UUID]) -> dict[uuid.UUID, tuple[int, int, float | None]]:
+    """요청별 (LLM 호출 수, 원화 단가 없는 호출 수, 달러 비용 — 단가 모르는 호출이 있으면 None)."""
     if not run_ids:
         return {}
     rows = db.execute(
-        select(
-            AgentStep.run_id,
-            func.count(AgentStep.step_id),
-            func.sum(case(((AgentStep.cost_krw.is_(None)) & (AgentStep.input_tokens.is_not(None)), 1), else_=0)),
-        )
+        select(AgentStep.run_id, AgentStep.model, AgentStep.input_tokens, AgentStep.output_tokens, AgentStep.cost_krw)
         .where(AgentStep.run_id.in_(run_ids))
         .where(AgentStep.kind == "llm")
-        .group_by(AgentStep.run_id)
     ).all()
-    return {r[0]: (int(r[1] or 0), int(r[2] or 0)) for r in rows}
+    out: dict[uuid.UUID, list] = {}
+    for run_id, model, inp, outp, krw in rows:
+        acc = out.setdefault(run_id, [0, 0, 0.0])
+        acc[0] += 1
+        if krw is None and inp is not None:
+            acc[1] += 1
+        usd = cost_usd(model, inp, outp)
+        acc[2] = None if usd is None or acc[2] is None else acc[2] + usd
+    return {k: (v[0], v[1], v[2]) for k, v in out.items()}
 
 
-def _run_out(r: AgentRun, counts: dict[uuid.UUID, tuple[int, int]]) -> RunOut:
+def _run_out(r: AgentRun, counts: dict[uuid.UUID, tuple[int, int, float | None]]) -> RunOut:
     dur = int((r.finished_at - r.started_at).total_seconds() * 1000) if r.finished_at and r.started_at else None
-    calls, unpriced = counts.get(r.run_id, (0, 0))
+    calls, unpriced, usd = counts.get(r.run_id, (0, 0, 0.0))
     return RunOut(
         run_id=r.run_id, started_at=r.started_at, finished_at=r.finished_at, entry=r.entry, user_ref=r.user_ref,
         request_summary=r.request_summary, route=r.route, status=r.status, outcome=r.outcome,
         total_input_tokens=r.total_input_tokens, total_output_tokens=r.total_output_tokens,
         total_cost_krw=r.total_cost_krw, duration_ms=dur, llm_calls=calls, unpriced_llm_calls=unpriced,
-        error=r.error,
+        total_cost_usd=usd, error=r.error,
     )
 
 
@@ -173,12 +182,14 @@ def usage(
         .order_by(desc(func.coalesce(func.sum(AgentStep.input_tokens), 0)))
     ).all()
     out = [UsageRow(agent_id=r[0], model=r[1], calls=int(r[2]), input_tokens=int(r[3]), output_tokens=int(r[4]),
-                    cost_krw=r[5], unpriced_calls=int(r[6] or 0)) for r in rows]
+                    cost_krw=r[5], unpriced_calls=int(r[6] or 0), cost_usd=cost_usd(r[1], int(r[3]), int(r[4])))
+           for r in rows]
     runs = db.scalar(select(func.count(AgentRun.run_id)).where(AgentRun.started_at >= since)) or 0
     return UsageOut(
         period=period, since=since, runs=int(runs), rows=out,
         total_input_tokens=sum(r.input_tokens for r in out), total_output_tokens=sum(r.output_tokens for r in out),
         total_cost_krw=sum((r.cost_krw for r in out if r.cost_krw is not None), Decimal("0")),
+        total_cost_usd=sum(r.cost_usd for r in out if r.cost_usd is not None),
     )
 
 
@@ -218,5 +229,10 @@ def get_run(
             path.append(node)
     path.append("__end__")
     counts = _llm_counts(db, [run.run_id])
-    return RunDetail(run=_run_out(run, counts), steps=[StepOut.model_validate(s, from_attributes=True) for s in steps],
-                     path=path)
+    step_out = []
+    for s in steps:
+        so = StepOut.model_validate(s, from_attributes=True)
+        if s.kind == "llm":
+            so.cost_usd = cost_usd(s.model, s.input_tokens, s.output_tokens)
+        step_out.append(so)
+    return RunDetail(run=_run_out(run, counts), steps=step_out, path=path)

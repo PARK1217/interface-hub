@@ -90,6 +90,34 @@ def price_for(provider: str | None, model: str | None) -> tuple[float | None, fl
     return _price_table().get((provider, model), (None, None))
 
 
+_SNAPSHOT_DATE = re.compile(r"-\d{4}-\d{2}-\d{2}$")
+
+
+@lru_cache
+def _price_by_model() -> dict[str, tuple[float, float]]:
+    """모델 이름만으로 찾는 단가 (실행 기록 단계에는 제공사 칸이 없음). 단가가 비어 있는 모델은 뺌."""
+    return {m: (i, o) for (_, m), (i, o) in _price_table().items() if i is not None and o is not None}
+
+
+def cost_usd(model: str | None, input_tokens: int | None, output_tokens: int | None) -> float | None:
+    """토큰 × 단가(100만 토큰당 USD). 환율이 없어도 달러로는 보여 주려고 씀. 단가를 모르면 None.
+
+    응답 모델 이름이 날짜 붙은 스냅샷(gpt-4o-mini-2024-07-18)이면 날짜를 뗀 이름으로 찾습니다.
+    토큰이 0/0(호출 실패)이면 0.
+    """
+    if input_tokens is None or output_tokens is None:
+        return None
+    if input_tokens == 0 and output_tokens == 0:
+        return 0.0
+    if not model:
+        return None
+    table = _price_by_model()
+    price = table.get(model) or table.get(_SNAPSHOT_DATE.sub("", model))
+    if price is None:
+        return None
+    return (input_tokens * price[0] + output_tokens * price[1]) / 1_000_000
+
+
 def cost_krw(provider: str | None, model: str | None,
              input_tokens: int | None, output_tokens: int | None) -> Decimal | None:
     """토큰 × 단가(100만 토큰당 USD) × 환율. 하나라도 모르면 None (지어내지 않음)."""

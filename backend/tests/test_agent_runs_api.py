@@ -72,7 +72,12 @@ def test_list_detail_usage(client_as, role):
     u = c.get("/api/agent-runs/usage", params={"period": "today"}).json()
     row = u["rows"][0]
     assert (row["agent_id"], row["model"], row["input_tokens"], row["unpriced_calls"]) == ("stats_agent", "gpt-4o-mini", 100, 1)
-    assert row["cost_krw"] is None  # 단가를 모르면 비우고 화면에서 "단가 확인 필요"
+    assert row["cost_krw"] is None  # 환율이 없으면 원화는 비움
+    # 환율이 없어도 단가표(gpt-4o-mini 0.15/0.60)로 달러 비용은 보여 줌
+    usd = (100 * 0.15 + 20 * 0.60) / 1_000_000
+    assert row["cost_usd"] == pytest.approx(usd) and u["total_cost_usd"] == pytest.approx(usd)
+    assert runs[0]["total_cost_usd"] == pytest.approx(usd)
+    assert d["steps"][2]["cost_usd"] == pytest.approx(usd) and d["steps"][0]["cost_usd"] is None
 
     g = c.get("/api/agent-runs/graph").json()
     assert "안내 에이전트" in g["mermaid"] and g["labels"]["rca_agent"] == "장애 원인 분석"

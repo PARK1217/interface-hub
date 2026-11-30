@@ -456,6 +456,7 @@ export interface AgentRunItem {
   duration_ms: number | null;
   llm_calls: number;
   unpriced_llm_calls: number;
+  total_cost_usd: number | null; // 환율이 없어도 달러로 표시. 단가 모르는 호출이 있으면 null
   error: string | null;
 }
 
@@ -472,6 +473,7 @@ export interface AgentStepItem {
   input_tokens: number | null;
   output_tokens: number | null;
   cost_krw: string | null;
+  cost_usd: number | null;
   latency_ms: number | null;
   started_at: string;
   error: string | null;
@@ -485,6 +487,7 @@ export interface AgentUsageRow {
   output_tokens: number;
   cost_krw: string | null;
   unpriced_calls: number;
+  cost_usd: number | null;
 }
 
 export interface AgentUsage {
@@ -495,6 +498,7 @@ export interface AgentUsage {
   total_input_tokens: number;
   total_output_tokens: number;
   total_cost_krw: string;
+  total_cost_usd: number;
 }
 
 export const AgentRuns = {

@@ -137,6 +137,15 @@ def test_operating_model_has_price(monkeypatch):
     assert tracing.cost_krw("openai", "gpt-6-luna", 1062, 1384) == Decimal(str(round((1062 * 0.10 + 1384 * 0.50) / 1_000_000 * 1400, 4)))
 
 
+def test_cost_usd_without_rate():
+    # 응답의 날짜 붙은 스냅샷 이름도 단가표 이름으로 찾음, 모르는 모델은 None(지어내지 않음), 실패(0/0)는 0
+    assert tracing.cost_usd("gpt-4o-mini-2024-07-18", 1000, 100) == pytest.approx((1000 * 0.15 + 100 * 0.60) / 1e6)
+    assert tracing.cost_usd("gpt-6-luna", 1062, 1384) == pytest.approx((1062 * 0.10 + 1384 * 0.50) / 1e6)
+    assert tracing.cost_usd("unpriced-model", 10, 5) is None
+    assert tracing.cost_usd("mistral-large-latest", 0, 0) == 0.0
+    assert tracing.cost_usd("gpt-6-luna", None, 5) is None
+
+
 def test_user_ref_is_keyed(monkeypatch):
     a = tracing.user_ref(1)
     monkeypatch.setattr(tracing, "get_settings", lambda: Settings(secret_key="another-key"))
