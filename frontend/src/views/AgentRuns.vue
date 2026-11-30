@@ -37,7 +37,7 @@
           <v-chip variant="tonal" prepend-icon="mdi-format-list-numbered">요청 {{ usage.runs }}건</v-chip>
           <v-chip variant="tonal" prepend-icon="mdi-arrow-down">입력 토큰 {{ num(usage.total_input_tokens) }}</v-chip>
           <v-chip variant="tonal" prepend-icon="mdi-arrow-up">출력 토큰 {{ num(usage.total_output_tokens) }}</v-chip>
-          <v-chip v-if="usageUnpriced === 0" variant="tonal" prepend-icon="mdi-currency-krw">비용 {{ won(usage.total_cost_krw) }}</v-chip>
+          <v-chip v-if="usageKrwReady" variant="tonal" prepend-icon="mdi-currency-krw">비용 {{ won(usage.total_cost_krw) }}</v-chip>
           <v-chip v-else variant="tonal" prepend-icon="mdi-currency-usd" title="환율(USD_KRW_RATE)이 없어 달러로 표시">
             비용 {{ usd(usage.total_cost_usd) }}
           </v-chip>
@@ -155,7 +155,8 @@
               <div class="d-flex flex-wrap ga-2 mt-3">
                 <v-chip size="small" variant="tonal" prepend-icon="mdi-arrow-down">입력 {{ num(detail.run.total_input_tokens) }}</v-chip>
                 <v-chip size="small" variant="tonal" prepend-icon="mdi-arrow-up">출력 {{ num(detail.run.total_output_tokens) }}</v-chip>
-                <v-chip v-if="detail.run.unpriced_llm_calls === 0" size="small" variant="tonal" prepend-icon="mdi-currency-krw">{{ won(detail.run.total_cost_krw) }}</v-chip>
+                <v-chip v-if="detail.run.llm_calls === 0" size="small" variant="tonal">LLM 호출 없음</v-chip>
+                <v-chip v-else-if="detail.run.unpriced_llm_calls === 0" size="small" variant="tonal" prepend-icon="mdi-currency-krw">{{ won(detail.run.total_cost_krw) }}</v-chip>
                 <v-chip v-else-if="detail.run.total_cost_usd !== null" size="small" variant="tonal" prepend-icon="mdi-currency-usd">{{ usd(detail.run.total_cost_usd) }}</v-chip>
                 <v-chip v-else size="small" color="warning" variant="tonal">단가 확인 필요</v-chip>
               </div>
@@ -223,7 +224,11 @@ const pathEl = ref<HTMLElement | null>(null);
 
 const period = ref<'today' | '7d' | '30d'>('7d');
 const usage = ref<AgentUsage | null>(null);
-const usageUnpriced = computed(() => (usage.value?.rows ?? []).reduce((a, r) => a + r.unpriced_calls, 0));
+// 원화는 "LLM 호출이 있고 모두 원화로 계산됐을 때"만 보여 줌. 호출이 없거나 환율이 없으면 달러로 (₩0 방지)
+const usageKrwReady = computed(() => {
+  const rows = usage.value?.rows ?? [];
+  return rows.length > 0 && rows.every((r) => r.cost_krw !== null && r.unpriced_calls === 0);
+});
 // 달러로도 단가를 모르는 호출 수 (환율이 없을 때 합계에서 빠지는 것)
 const usageUsdUnknown = computed(() =>
   (usage.value?.rows ?? []).reduce((a, r) => a + (r.cost_usd === null ? r.unpriced_calls : 0), 0),
