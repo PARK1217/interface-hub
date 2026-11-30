@@ -37,9 +37,12 @@
           <v-chip variant="tonal" prepend-icon="mdi-format-list-numbered">요청 {{ usage.runs }}건</v-chip>
           <v-chip variant="tonal" prepend-icon="mdi-arrow-down">입력 토큰 {{ num(usage.total_input_tokens) }}</v-chip>
           <v-chip variant="tonal" prepend-icon="mdi-arrow-up">출력 토큰 {{ num(usage.total_output_tokens) }}</v-chip>
-          <v-chip variant="tonal" prepend-icon="mdi-currency-krw">비용 {{ won(usage.total_cost_krw) }}</v-chip>
-          <v-chip v-if="usageUnpriced > 0" color="warning" variant="tonal" prepend-icon="mdi-alert-outline">
-            단가 확인 필요 {{ usageUnpriced }}건 (비용 합계에서 빠짐)
+          <v-chip v-if="usageUnpriced === 0" variant="tonal" prepend-icon="mdi-currency-krw">비용 {{ won(usage.total_cost_krw) }}</v-chip>
+          <v-chip v-else variant="tonal" prepend-icon="mdi-currency-usd" title="환율(USD_KRW_RATE)이 없어 달러로 표시">
+            비용 {{ usd(usage.total_cost_usd) }}
+          </v-chip>
+          <v-chip v-if="usageUsdUnknown > 0" color="warning" variant="tonal" prepend-icon="mdi-alert-outline">
+            단가 확인 필요 {{ usageUsdUnknown }}건 (비용 합계에서 빠짐)
           </v-chip>
         </div>
         <v-data-table
@@ -54,9 +57,10 @@
           <template #item.input_tokens="{ item }">{{ num(item.input_tokens) }}</template>
           <template #item.output_tokens="{ item }">{{ num(item.output_tokens) }}</template>
           <template #item.cost_krw="{ item }">
-            <span v-if="item.cost_krw !== null">{{ won(item.cost_krw) }}</span>
+            <span v-if="item.cost_krw !== null && item.unpriced_calls === 0">{{ won(item.cost_krw) }}</span>
+            <span v-else-if="item.cost_usd !== null">{{ usd(item.cost_usd) }}</span>
             <v-chip v-else size="x-small" color="warning" variant="tonal">단가 확인 필요</v-chip>
-            <span v-if="item.cost_krw !== null && item.unpriced_calls > 0" class="text-caption text-warning ml-1">
+            <span v-if="item.cost_krw !== null && item.unpriced_calls > 0 && item.cost_usd === null" class="text-caption text-warning ml-1">
               (+{{ item.unpriced_calls }}건 단가 없음)
             </span>
           </template>
@@ -122,8 +126,9 @@
           <span v-else class="text-caption text-medium-emphasis">LLM 호출 없음</span>
         </template>
         <template #item.total_cost_krw="{ item }">
-          <v-chip v-if="item.unpriced_llm_calls > 0" size="x-small" color="warning" variant="tonal">단가 확인 필요</v-chip>
-          <span v-else-if="item.llm_calls">{{ won(item.total_cost_krw) }}</span>
+          <span v-if="item.llm_calls && item.unpriced_llm_calls === 0">{{ won(item.total_cost_krw) }}</span>
+          <span v-else-if="item.llm_calls && item.total_cost_usd !== null">{{ usd(item.total_cost_usd) }}</span>
+          <v-chip v-else-if="item.llm_calls" size="x-small" color="warning" variant="tonal">단가 확인 필요</v-chip>
           <span v-else class="text-caption text-medium-emphasis">-</span>
         </template>
         <template #item.duration_ms="{ item }">{{ item.duration_ms ?? '-' }} ms</template>
@@ -150,8 +155,9 @@
               <div class="d-flex flex-wrap ga-2 mt-3">
                 <v-chip size="small" variant="tonal" prepend-icon="mdi-arrow-down">입력 {{ num(detail.run.total_input_tokens) }}</v-chip>
                 <v-chip size="small" variant="tonal" prepend-icon="mdi-arrow-up">출력 {{ num(detail.run.total_output_tokens) }}</v-chip>
-                <v-chip v-if="detail.run.unpriced_llm_calls > 0" size="small" color="warning" variant="tonal">단가 확인 필요</v-chip>
-                <v-chip v-else size="small" variant="tonal" prepend-icon="mdi-currency-krw">{{ won(detail.run.total_cost_krw) }}</v-chip>
+                <v-chip v-if="detail.run.unpriced_llm_calls === 0" size="small" variant="tonal" prepend-icon="mdi-currency-krw">{{ won(detail.run.total_cost_krw) }}</v-chip>
+                <v-chip v-else-if="detail.run.total_cost_usd !== null" size="small" variant="tonal" prepend-icon="mdi-currency-usd">{{ usd(detail.run.total_cost_usd) }}</v-chip>
+                <v-chip v-else size="small" color="warning" variant="tonal">단가 확인 필요</v-chip>
               </div>
             </v-col>
             <v-col cols="12" md="7">
@@ -181,7 +187,7 @@
                       <template v-if="s.kind === 'llm'">
                         <dt>토큰 (입/출)</dt>
                         <dd>{{ s.input_tokens ?? '미제공' }} / {{ s.output_tokens ?? '미제공' }}</dd>
-                        <dt>비용</dt><dd>{{ s.cost_krw !== null ? won(s.cost_krw) : '단가 확인 필요' }}</dd>
+                        <dt>비용</dt><dd>{{ s.cost_krw !== null ? won(s.cost_krw) : (s.cost_usd != null ? usd(s.cost_usd) : '단가 확인 필요') }}</dd>
                       </template>
                       <dt v-if="s.error">오류</dt><dd v-if="s.error" class="text-error">{{ s.error }}</dd>
                     </dl>
@@ -218,6 +224,10 @@ const pathEl = ref<HTMLElement | null>(null);
 const period = ref<'today' | '7d' | '30d'>('7d');
 const usage = ref<AgentUsage | null>(null);
 const usageUnpriced = computed(() => (usage.value?.rows ?? []).reduce((a, r) => a + r.unpriced_calls, 0));
+// 달러로도 단가를 모르는 호출 수 (환율이 없을 때 합계에서 빠지는 것)
+const usageUsdUnknown = computed(() =>
+  (usage.value?.rows ?? []).reduce((a, r) => a + (r.cost_usd === null ? r.unpriced_calls : 0), 0),
+);
 
 const runs = ref<AgentRunItem[]>([]);
 const loading = ref(false);
@@ -270,6 +280,11 @@ function num(n: number | null | undefined) {
 function won(v: string | number | null) {
   const n = Number(v ?? 0);
   return `₩${n.toLocaleString('ko-KR', { maximumFractionDigits: n < 10 ? 2 : 0 })}`;
+}
+function usd(v: number | null | undefined) {
+  const n = Number(v ?? 0);
+  if (n === 0) return '$0';
+  return `$${n.toLocaleString('en-US', { maximumSignificantDigits: 3, maximumFractionDigits: n < 0.01 ? 6 : 4 })}`;
 }
 function agentLabel(id: string | null) {
   if (!id) return '-';

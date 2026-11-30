@@ -27,6 +27,12 @@ models:
     output_per_1m_usd: 0.60
     source_url: https://developers.openai.com/api/docs/pricing
     note: 스냅샷 gpt-4o-mini-2024-07-18 은 2027-01-14 종료 예정
+  - provider: openai
+    model: gpt-6-luna               # 운영 에이전트 모델 (AGENT_MODEL_*=openai:gpt-6-luna, 2026-12-01)
+    input_per_1m_usd: 0.10
+    output_per_1m_usd: 0.50
+    source_url: https://developers.openai.com/api/docs/pricing
+    note: Standard 티어 Short context(입력 272K 토큰 이하) 단가, 2026-12-01 확인. 캐시 입력 0.01 (이 표는 캐시 할인 제외)
   - provider: anthropic
     model: claude-sonnet-5-5        # 기본 모델 (기존 claude-3-5-sonnet-20240620 은 2025-10-28 종료)
     input_per_1m_usd: 2
