@@ -129,6 +129,14 @@ async def test_snapshot_model_name_still_priced(two_providers, monkeypatch):
     assert step.model == "gpt-4o-mini-2024-07-18" and step.cost_krw is not None
 
 
+def test_operating_model_has_price(monkeypatch):
+    # 운영 에이전트 모델(gpt-6-luna)은 단가표에 있어야 비용이 "단가 확인 필요"로 빠지지 않음
+    assert tracing.price_for("openai", "gpt-6-luna") == (0.10, 0.50)
+    s = Settings(usd_krw_rate=1400.0)
+    monkeypatch.setattr(tracing, "get_settings", lambda: s)
+    assert tracing.cost_krw("openai", "gpt-6-luna", 1062, 1384) == Decimal(str(round((1062 * 0.10 + 1384 * 0.50) / 1_000_000 * 1400, 4)))
+
+
 def test_user_ref_is_keyed(monkeypatch):
     a = tracing.user_ref(1)
     monkeypatch.setattr(tracing, "get_settings", lambda: Settings(secret_key="another-key"))
