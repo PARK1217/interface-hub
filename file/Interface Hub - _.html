@@ -232,18 +232,19 @@
   <main>
 
     <header class="hero">
-      <div class="eyebrow"><span class="dot"></span> v1.0 · 2026.04 · Production-ready</div>
+      <div class="eyebrow"><span class="dot"></span> v1.1 · 2026.12 · Production-ready</div>
       <h1>Interface Hub</h1>
       <p class="lede">
         보험사가 외부 기관 · 사내 시스템과 주고받는 수십 개의 인터페이스를 한 화면에서
         등록 · 실행 · 감시 · 분석하는 통합 관제 플랫폼.
-        AI 어시스턴트가 과거 유사 장애 사례를 찾아 원인 가설과 조치 절차를 자연어로 제안합니다.
+        AI 어시스턴트가 과거 유사 장애 사례를 찾아 원인 가설과 조치 절차를 자연어로 제안하고,
+        장애 원인 분석 에이전트가 최근 호출 로그 · 재시도 · SLA · 이상 점수를 모아 점검 순서를 제안합니다.
       </p>
       <dl class="hero-meta">
         <div><dt>Stack</dt><dd>Vue 3 · FastAPI · PostgreSQL · Redis</dd></div>
         <div><dt>Protocols</dt><dd>REST · SOAP · SFTP · MQ · BATCH</dd></div>
         <div><dt>Security</dt><dd>JWT · AES-GCM · RBAC · Audit</dd></div>
-        <div><dt>AI</dt><dd>Multi-LLM + TF-IDF Fallback</dd></div>
+        <div><dt>AI</dt><dd>LangGraph 에이전트 · Multi-LLM · TF-IDF</dd></div>
       </dl>
     </header>
 
@@ -310,7 +311,9 @@ docker compose exec backend python -m app.scripts.seed_demo
           <tr><td>인터페이스 등록 · 수정 · 보관</td><td class="check">●</td><td class="x">—</td><td class="x">—</td></tr>
           <tr><td>시크릿 평문 조회 (사유 필수)</td><td class="check">●</td><td class="x">—</td><td class="x">—</td></tr>
           <tr><td>알림 룰 · 사용자 관리</td><td class="check">●</td><td class="x">—</td><td class="x">—</td></tr>
+          <tr><td>장애 원인 분석 실행 (AI)</td><td class="check">●</td><td class="check">●</td><td class="x">—</td></tr>
           <tr><td>감사 로그 조회</td><td class="check">●</td><td class="x">—</td><td class="check">●</td></tr>
+          <tr><td>에이전트 실행 기록 조회</td><td class="check">●</td><td class="x">—</td><td class="check">●</td></tr>
         </tbody>
       </table></div>
     </section>
@@ -395,6 +398,7 @@ docker compose exec backend python -m app.scripts.seed_demo
             <li>"관련 호출" 칩 → 묶인 호출 다이얼로그</li>
             <li>재처리 옵션: <strong>최신 1건만</strong>(기본 안전) / <strong>전체 N건</strong>(confirm)</li>
             <li>같은 (interface, type) 조합은 미해결 1건만 유지 → 100회 실패해도 알림 1번</li>
+            <li><strong>원인 분석</strong> 버튼 (ADMIN/OPERATOR) → 장애 원인 분석 에이전트가 원인 가설 1~3개 + 점검 순서 제안. 재처리 · 해결 처리 같은 실행은 하지 않음 (제안만)</li>
           </ul>
         </div>
 
@@ -423,6 +427,7 @@ docker compose exec backend python -m app.scripts.seed_demo
           <div class="card-head"><span class="card-num">4.9</span><div class="card-title">AI 분석 어시스턴트</div></div>
           <p class="card-intent"><strong>의도</strong> — "지금 무슨 일이?" / "과거에 본 적 있나?" 자연어로 질의.</p>
           <ul>
+            <li>안내 에이전트가 질문을 <strong>통계 분석 · 설정 점검 · 장애 사례 검색 · 장애 원인 분석</strong> 중 하나로 보냄. 원인 분석 대상(인터페이스 · 장애)을 정할 수 없으면 지어내지 않고 되물음</li>
             <li>진행 단계별 메시지 회전 (질문 의도 → 유사 사례 → 컨텍스트 전달)</li>
             <li>답변 markdown 렌더 + incident 링크 자동 드릴다운</li>
             <li>추천 프롬프트 순위: <strong>현재 장애 &gt; 자주 묻는 질문 &gt; 템플릿</strong></li>
@@ -473,6 +478,18 @@ docker compose exec backend python -m app.scripts.seed_demo
           </ul>
         </div>
 
+        <div class="card">
+          <div class="card-head"><span class="card-num">4.14</span><div class="card-title">에이전트 실행 기록 <span style="font-family:var(--mono);font-size:10px;color:var(--ink-4);font-weight:400">ADMIN/VIEWER</span></div></div>
+          <p class="card-intent"><strong>의도</strong> — AI 가 어떤 경로로 답했는지 · 토큰과 비용이 얼마나 들었는지 추적.</p>
+          <ul>
+            <li>요청 목록: 시각 · 진입(채팅/원인 분석) · 경로 · 상태 · 토큰 · 비용 · 소요 시간</li>
+            <li>상세: 지나간 노드를 강조한 <strong>에이전트 구성도</strong> + 단계별 펼쳐 보기 (받은 내용 · 도구 · 모델 · 결과 · 토큰 · ms)</li>
+            <li>에이전트별 · 모델별 사용량 (오늘 / 7일 / 30일)</li>
+            <li>비용 = 토큰 × 단가표(<code>llm_prices.yaml</code>) × 환율. 환율이 없으면 달러, 단가를 모르는 모델은 "단가 확인 필요"</li>
+            <li>질문 · 답변 요약은 200자로 자르고 이메일 · 전화번호 · 키를 가림</li>
+          </ul>
+        </div>
+
       </div>
     </section>
 
@@ -481,12 +498,15 @@ docker compose exec backend python -m app.scripts.seed_demo
       <div class="sec-head"><span class="sec-num">05</span><h2>설계 결정 — 왜 이렇게 만들었나</h2></div>
 
       <div class="decision">
-        <h3><span class="num">5.1</span>LangChain · FAISS 대신 멀티 LLM + TF-IDF</h3>
-        <p>초기 기획은 LangChain · FAISS · OpenAI Embedding 이었지만 실제로는 <strong>httpx 직접 호출 + scikit-learn TF-IDF</strong> 로 갔습니다.</p>
+        <h3><span class="num">5.1</span>기능별 에이전트 (LangGraph) + TF-IDF 검색 (FAISS 대신)</h3>
+        <p>처음에는 서비스 한 곳에서 의도 분류 → 분기 → httpx 직접 호출을 모두 처리했습니다. 2026.12 에 기능은 그대로 두고 <strong>안내 에이전트 + 기능 에이전트 4개</strong> 구조(LangGraph + LangChain)로 바꿨습니다. 검색은 계속 scikit-learn TF-IDF 입니다.</p>
         <ul>
-          <li><strong>단일 프로바이더 종속 회피</strong> — 멀티 프로바이더 + 자동 fallback 으로 한 곳 실패 시 다음으로 전환</li>
-          <li><strong>임베딩 비용 · 복잡도</strong> — 데모 규모(과거 incident 수십 건)엔 TF-IDF 로 충분, 메모리만 사용</li>
-          <li><strong>환각 방지</strong> — 의도 분류(stats/case/config/general)로 stats 질문은 실시간 DB 표, case 는 RAG, config 는 메타 표만 — system prompt 로 "데이터에 없는 일반론" 추가 금지</li>
+          <li><strong>흐름이 보이게</strong> — 앞단 가드(짧은 질문 · 같은 실패 반복 · 캐시) → 안내 에이전트 → 통계 분석 / 설정 점검 / 장애 사례 검색 / 장애 원인 분석 / 되묻기 → 마무리. 모든 단계가 실행 기록에 남음</li>
+          <li><strong>안내는 규칙 먼저</strong> — 키워드 점수로 정하고, 점수가 0 이거나 1 · 2위가 같을 때만 LLM 분류(기본 꺼짐). 분명한 질문은 전환 전과 똑같이 분류</li>
+          <li><strong>정해진 순서</strong> — 에이전트는 정해진 도구를 부른 뒤 LLM 을 한 번 부름(ReAct 루프 없음). 제공사 체인에 도구 호출을 못 하는 모델이 있고, 토큰 · 결과가 예측 가능해야 함</li>
+          <li><strong>단일 프로바이더 종속 회피</strong> — Mistral → Anthropic → OpenAI → HuggingFace 자동 대체 (LangChain <code>with_fallbacks</code>). 에이전트마다 모델 수준(fast / balanced / top) 지정 가능</li>
+          <li><strong>임베딩 비용 · 복잡도</strong> — 데모 규모(과거 incident 수십 건)엔 TF-IDF 로 충분, 메모리만 사용. FAISS · 임베딩은 키 없이 동작하는 기본 모드와 맞지 않아 제거</li>
+          <li><strong>환각 방지</strong> — 통계는 실시간 DB 표, 사례는 유사 incident, 설정은 메타 표만 근거로 답함. 유사 사례가 없으면 LLM 을 부르지 않고 "찾지 못했습니다"로 끝냄</li>
         </ul>
       </div>
 
@@ -518,6 +538,12 @@ docker compose exec backend python -m app.scripts.seed_demo
         <p>저장은 AES-GCM 암호화. 평문 조회는 <strong>ADMIN + 사유 필수 + 감사 로그 기록 + 1회만 노출</strong> (다이얼로그 닫으면 메모리에서도 사라짐).</p>
         <p>목적은 키 만료 트러블슈팅 / 담당자 인계 / 외부 도구 재현 — 무분별한 노출은 막되 정당한 사유 시 추적 가능한 형태로.</p>
       </div>
+
+      <div class="decision">
+        <h3><span class="num">5.7</span>AI 에이전트는 읽기만 — 실행은 사람이</h3>
+        <p>에이전트 도구는 조회 함수만 감쌉니다. 인터페이스 실행 · 재처리 · 장애 해결 · 음소거 · 시크릿 조회 · 알림 발송 · 사용자 관리는 <strong>금지 목록</strong>(<code>agents.yaml</code>)에 두고 테스트로 막습니다.</p>
+        <p>도구는 <strong>읽기 전용 DB 세션</strong>으로만 실행 — 쓰기가 끼어들면 바로 실패 (PostgreSQL 은 <code>READ ONLY</code> 트랜잭션). 원인 분석은 가설과 점검 순서까지만 제안하고, 조치는 운영자가 권한에 따라 직접 합니다.</p>
+      </div>
     </section>
 
     <!-- ===== 6. SECURITY ===== -->
@@ -536,6 +562,8 @@ docker compose exec backend python -m app.scripts.seed_demo
           <tr><td>변경 책임 추적 불가</td><td>모든 변경 audit_logs append-only 기록</td></tr>
           <tr><td>무한 재처리 → 외부 중복</td><td>재처리된 호출 ↻ 자동 제거, 일괄은 "최신 1건만" 안전 기본</td></tr>
           <tr><td>야간 알림 폭주</td><td>dedup + 인터페이스 음소거 + 전역 야간 silence</td></tr>
+          <tr><td>AI 가 운영 액션 실행</td><td>에이전트 도구는 조회만 + 금지 목록 테스트 + 읽기 전용 DB 세션</td></tr>
+          <tr><td>AI 기록에 개인정보 · 키 노출</td><td>실행 기록 요약 200자 + 이메일 · 전화번호 · 키 마스킹, 사용자는 해시 값으로만 기록</td></tr>
         </tbody>
       </table></div>
     </section>
@@ -575,8 +603,8 @@ docker compose exec backend python -m app.scripts.seed_demo
           <div class="faq-a">LLM 프로바이더 키 미설정 시 정상. <code>backend/.env</code> 의 <code>AI_PROVIDER</code> 를 <code>mistral</code>/<code>anthropic</code>/<code>openai</code>/<code>huggingface</code> 중 하나로 + 해당 키 + 재기동.</div>
         </div>
         <div class="faq-item">
-          <div class="faq-q"><span class="q-mark">Q3</span><span>AI 호출이 매번 90초 타임아웃</span></div>
-          <div class="faq-a">외부망 차단 또는 LLM 측 지연. <code>AI_FALLBACK_CHAIN</code> 으로 다른 프로바이더 자동 전환, TF-IDF 로 떨어져도 과거 사례 검색은 동작.</div>
+          <div class="faq-q"><span class="q-mark">Q3</span><span>AI 호출이 매번 타임아웃 (제공사당 60초)</span></div>
+          <div class="faq-a">외부망 차단 또는 LLM 측 지연. <code>AI_FALLBACK_CHAIN</code> 으로 다른 프로바이더 자동 전환, TF-IDF 로 떨어져도 과거 사례 검색은 동작. 어느 제공사에서 실패했는지는 에이전트 실행 기록의 단계별 오류로 확인.</div>
         </div>
         <div class="faq-item">
           <div class="faq-q"><span class="q-mark">Q4</span><span>호출 로그가 비어있음</span></div>
@@ -606,6 +634,10 @@ docker compose exec backend python -m app.scripts.seed_demo
           <div class="faq-q"><span class="q-mark">Q10</span><span>▶ 실행했는데 우상단 toast 가 안 뜸</span></div>
           <div class="faq-a">같은 (인터페이스, 오류 유형) 조합 미해결 incident 가 이미 있으면 alarm fatigue 방지로 dedup 됩니다. 페이지 내 빨간 snackbar + "장애 보기" 는 항상 뜨므로 그쪽으로 진입.</div>
         </div>
+        <div class="faq-item">
+          <div class="faq-q"><span class="q-mark">Q11</span><span>실행 기록 비용이 달러로 나오거나 "단가 확인 필요"</span></div>
+          <div class="faq-a">원화는 <code>USD_KRW_RATE</code> 가 있을 때만 계산 — 없으면 단가표로 계산한 달러로 표시. "단가 확인 필요"는 <code>backend/config/llm_prices.yaml</code> 에 없는 모델 (단가를 지어내지 않음). 공식 가격을 확인해 추가.</div>
+        </div>
       </div>
     </section>
 
@@ -628,7 +660,7 @@ docker compose exec backend python -m app.scripts.seed_demo
           <tr><td>로그 집계</td><td>DB only</td><td>ELK / Loki (애플리케이션 로그)</td></tr>
           <tr><td>배포</td><td>docker compose</td><td>Kubernetes + Helm</td></tr>
           <tr><td>MQ</td><td>Redis LIST 시뮬</td><td>Kafka / RabbitMQ</td></tr>
-          <tr><td>AI 비용</td><td>캐시 1h + fallback 체인</td><td>호출당 비용 한도, 사용량 quota, 사용자별 rate limit</td></tr>
+          <tr><td>AI 비용</td><td>캐시 1h + fallback 체인 + 에이전트별 · 모델별 토큰 · 비용 기록 (실행 기록 화면)</td><td>호출당 비용 한도, 사용량 quota, 사용자별 rate limit, 예산 초과 알림</td></tr>
         </tbody>
       </table></div>
     </section>
@@ -730,7 +762,7 @@ docker compose exec backend python -m app.scripts.seed_demo
       </div>
       <div class="col">
         <strong>Document</strong>
-        DEVELOPMENT.md · v1.0 · 2026.04
+        DEVELOPMENT.md · v1.1 · 2026.12
       </div>
       <div class="col">
         <strong>Contact</strong>
