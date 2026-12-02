@@ -34,6 +34,15 @@ logging.basicConfig(level=getattr(logging, settings.log_level.upper(), logging.I
 log = logging.getLogger("noahub")
 
 
+def _warm_llm_imports() -> None:
+    """langchain_openai · langchain_anthropic 은 처음 import 할 때 수 초 걸림 (느린 디스크에선 더)."""
+    try:
+        import langchain_anthropic  # noqa: F401
+        import langchain_openai  # noqa: F401
+    except Exception:  # noqa: BLE001 — 실패해도 요청 때 다시 import
+        log.exception("LLM SDK 미리 불러오기 실패")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):  # noqa: ARG001
     log.info("noahub starting up — env=%s", settings.app_env)
@@ -45,6 +54,8 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
 
     await model_settings.refresh(force=True)
     fx_task = asyncio.create_task(fx.refresh_rate())
+    # 제공사 SDK 를 미리 불러 둠 — 첫 AI 요청(시험 호출 포함)에서 import 가 이벤트 루프를 막지 않게
+    warm_task = asyncio.create_task(asyncio.to_thread(_warm_llm_imports))
     demo_task: asyncio.Task | None = None
     if settings.demo_traffic_enabled:
         from app.services.demo_traffic import run_forever
@@ -57,6 +68,7 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
         if demo_task:
             demo_task.cancel()
         fx_task.cancel()
+        warm_task.cancel()
         stop_scheduler()
         log.info("noahub shut down")
 
