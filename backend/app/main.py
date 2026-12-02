@@ -20,6 +20,7 @@ from app.api.routes import (
     executions,
     incidents,
     interfaces,
+    llm_calls,
     monitoring,
     performance,
     sla,
@@ -101,6 +102,7 @@ app.include_router(alert_rules.router, prefix="/api")
 app.include_router(ai.router, prefix="/api")
 app.include_router(agent_runs.router, prefix="/api")
 app.include_router(ai_models.router, prefix="/api")
+app.include_router(llm_calls.router, prefix="/api")
 app.include_router(monitoring.router)  # /ws/...
 
 # 문서 (개발/기획) 정적 서빙 — 로그인 페이지에서 링크로 노출.
