@@ -51,6 +51,12 @@ const router = createRouter({
 router.beforeEach((to) => {
   const auth = useAuthStore();
   if (to.meta?.public) return true;
+  // 토큰이 있었는데 만료 시각이 지났으면 → 껍데기를 그리지 않고 바로 '세션 만료' 안내
+  if (auth.token && auth.expiresAt && Date.parse(auth.expiresAt) <= Date.now()) {
+    auth.clearLocal();
+    return { path: '/login', query: { reason: 'expired', next: to.fullPath } };
+  }
+  // 토큰이 없으면 이유 없이 로그인 화면으로 (처음 온 사람)
   if (!auth.isAuthenticated) {
     return { path: '/login', query: { next: to.fullPath } };
   }

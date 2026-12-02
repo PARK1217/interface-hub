@@ -24,11 +24,13 @@ api.interceptors.response.use(
     const url = err?.config?.url ?? '';
     const isLoginCall = url.includes('/auth/login');
     if (status === 401 && !isLoginCall) {
+      // 토큰을 실제로 갖고 있었을 때만 '세션 만료' — 처음 온 사람(토큰 없음)은 이유 없이 로그인 화면으로
+      const hadToken = !!localStorage.getItem('noahub_token');
       localStorage.removeItem('noahub_token');
       localStorage.removeItem('noahub_user');
       localStorage.removeItem('noahub_expires');
       if (location.pathname !== '/login') {
-        location.href = '/login?reason=expired';
+        location.href = hadToken ? '/login?reason=expired' : '/login';
       }
     }
     return Promise.reject(err);

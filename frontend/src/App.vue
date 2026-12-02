@@ -1,6 +1,11 @@
 <template>
   <!-- 로그인 화면은 자체 레이아웃 (Login.vue 가 v-app 직접 렌더) -->
-  <router-view v-if="$route.path === '/login'" />
+  <router-view v-if="routeReady && $route.meta.public" />
+
+  <!-- 첫 경로가 정해지기 전(가드가 /login 으로 보내기 전)·로그인 전에는 껍데기(사이드바·상단)를 그리지 않음 -->
+  <div v-else-if="!shellReady" class="boot-screen" aria-busy="true">
+    <div class="boot-bar" />
+  </div>
 
   <v-app v-else>
     <v-navigation-drawer permanent color="primary" theme="dark" class="no-print">
@@ -129,7 +134,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { subscribe } from '@/api/socket';
 import { Incidents } from '@/api/client';
@@ -265,7 +270,27 @@ async function onLogout() {
   router.push('/login');
 }
 
-onMounted(async () => {
+// 라우터가 첫 경로를 정했는지 — 그 전에는 $route 가 '/' 라 껍데기가 잠깐 그려졌음
+const routeReady = ref(false);
+router.isReady().then(() => {
+  routeReady.value = true;
+});
+const shellReady = computed(() => routeReady.value && auth.isAuthenticated && !route.meta?.public);
+
+// 껍데기가 처음 그려질 때 한 번만 시작 (로그인 전에는 장애 수·WS 를 부르지 않음 → 401 로 '세션 만료' 가 뜨지 않게)
+let shellStarted = false;
+watch(
+  shellReady,
+  (ready) => {
+    if (ready && !shellStarted) {
+      shellStarted = true;
+      startShell();
+    }
+  },
+  { immediate: true },
+);
+
+async function startShell() {
   unsubscribeWs = subscribe((channel, data) => {
     connected.value = true;
     // incident 이벤트는 카운트 갱신 + toast 큐잉
@@ -295,7 +320,7 @@ onMounted(async () => {
   // 미해결 incident 카운트 — 초기 로드 + 30초 주기 폴링 (WS 못 받은 케이스 보정)
   await refreshIncidentCount();
   countTimer = setInterval(refreshIncidentCount, 30000);
-});
+}
 
 onBeforeUnmount(() => {
   if (countTimer) clearInterval(countTimer);
@@ -304,6 +329,26 @@ onBeforeUnmount(() => {
 </script>
 
 <style>
+/* 첫 진입 대기 화면 — 아이콘·글꼴 없이 얇은 진행 막대만 */
+.boot-screen {
+  position: fixed;
+  inset: 0;
+  background: #f5f7fb;
+}
+.boot-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 3px;
+  width: 30%;
+  background: #1e88e5;
+  animation: boot-slide 1.2s ease-in-out infinite;
+}
+@keyframes boot-slide {
+  0% { left: -30%; }
+  100% { left: 100%; }
+}
+
 @media print {
   /* Reset page so charts & tables get the full A4 landscape printable area.
      Without this Vuetify keeps reserving 256px on the left for the (now

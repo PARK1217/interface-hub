@@ -52,6 +52,16 @@ export const useAuthStore = defineStore('auth', {
       localStorage.setItem('noahub_expires', this.expiresAt!);
     },
 
+    /** 서버 호출 없이 이 기기의 로그인 정보만 지움 (만료된 토큰) */
+    clearLocal() {
+      this.token = null;
+      this.user = null;
+      this.expiresAt = null;
+      localStorage.removeItem('noahub_token');
+      localStorage.removeItem('noahub_user');
+      localStorage.removeItem('noahub_expires');
+    },
+
     async logout() {
       try {
         if (this.token) await api.post('/auth/logout');

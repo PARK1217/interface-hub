@@ -1,3 +1,8 @@
+/* 아이콘 글꼴을 받기 전에는 아이콘 글자를 투명하게 (☒ 상자 방지, main.ts 가 html.mdi-ready 를 붙임) */
+html:not(.mdi-ready) .mdi::before {
+  color: transparent !important;
+}
+
 /* ─── 데이터 테이블 — wrap 막고 가로 스크롤로 통일 ───
    Vuetify 기본 동작: 좁은 화면에서 셀 텍스트 wrap + 동시에 가로 스크롤 발생
    → 한 행이 여러 줄 늘어나면서 가로 스크롤도 생겨서 가독성 떨어짐.
