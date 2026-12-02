@@ -6,6 +6,7 @@ from .audit_log import AuditLog
 from .call_log import CallLog, CallStatus
 from .incident import Incident, IncidentType
 from .interface import AuthType, Interface, InterfaceCategory, InterfaceDirection, ProtocolType
+from .llm_call import LlmCall, PromptText
 from .sla_target import SlaTarget
 from .user import User, UserRole
 
@@ -27,6 +28,8 @@ __all__ = [
     "AuditLog",
     "AiQueryLog",
     "AlertRule",
+    "LlmCall",
+    "PromptText",
     "AppSetting",
     "FxRate",
 ]

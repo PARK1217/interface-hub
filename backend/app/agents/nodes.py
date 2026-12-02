@@ -55,6 +55,7 @@ async def call_tool(state: AgentState, parent: StepRecord, budget: StepBudget, n
         rec.finish(error=f"{type(e).__name__}: {e}")
         raise
     rec.finish(output=msg.content)
+    rec.output_chars = len(str(msg.content or ""))
     return msg.content, msg.artifact
 
 
@@ -519,5 +520,8 @@ async def finalize_node(state: AgentState) -> dict:
                                for m in model_settings.usable_user_models(state.get("user_kind"), exclude=tried)]
 
     res["route"] = state.get("route")
+    # 답에 쓴 출처 (유사 장애 id·점수) — AI 호출 기록에 붙음
+    tr.sources = [{"incident_id": c.get("incident_id"), "score": c.get("score")}
+                  for c in res.get("similar_cases") or [] if c.get("incident_id") is not None][:10]
     step.finish(output=f"{run_status(res)} / {res.get('outcome')}")
     return {"response": res}

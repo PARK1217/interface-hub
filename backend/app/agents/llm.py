@@ -91,9 +91,17 @@ def _ensure_text(msg: AIMessage) -> AIMessage:
     return msg
 
 
-def _tagged(model: BaseChatModel, provider: str, model_name: str | None, idx: int = 0) -> Runnable:
-    """콜백이 어느 후보 호출인지 알 수 있게 metadata 를 붙임 (같은 회사 모델 두 개도 구분, 가짜 모델 테스트에서도 동작)."""
-    return model.with_config(metadata={"agent_provider": provider, "agent_model": model_name, "agent_candidate": idx})
+def _tagged(model: BaseChatModel, provider: str, model_name: str | None, idx: int = 0,
+            settings: dict | None = None, feature: str | None = None) -> Runnable:
+    """콜백이 어느 후보 호출인지 알 수 있게 metadata 를 붙임 (같은 회사 모델 두 개도 구분, 가짜 모델 테스트에서도 동작).
+    settings: AI 호출 기록에 남길 설정 (최대 토큰·타임아웃·온도)."""
+    if settings is None:
+        settings = {"max_tokens": legacy.get_settings().ai_max_tokens, "timeout_s": LLM_TIMEOUT_SECONDS,
+                    "max_retries": 0, "temperature": "제공사 기본값"}
+    md = {"agent_provider": provider, "agent_model": model_name, "agent_candidate": idx, "agent_settings": settings}
+    if feature:
+        md["agent_feature"] = feature
+    return model.with_config(metadata=md)
 
 
 @dataclass

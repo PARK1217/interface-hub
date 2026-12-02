@@ -165,6 +165,7 @@ class StepRecord:
     cost_krw: Decimal | None = None
     cost_usd: float | None = None
     latency_ms: int | None = None
+    output_chars: int | None = None   # 도구 결과 전체 크기 (요약은 200자) — AI 호출 기록의 근거 구조
     started_at: datetime = field(default_factory=now_kst)
     error: str | None = None
     _t0: float = field(default_factory=time.perf_counter, repr=False)
@@ -189,6 +190,8 @@ class Tracer:
         self.user_ref = user_ref(user_id)
         self.user_kind = user_kind
         self.chosen_model = chosen_model
+        self.llm_calls: list = []          # llm_calls.LLMCallRecord — AI 호출 기록 (공통 작업 8)
+        self.sources: list[dict] = []      # 답에 쓴 출처 (유사 장애 id·점수) — finalize 가 채움
         self.request_summary = redact(request)
         self.steps: list[StepRecord] = []
         self.persisted = False  # agent_runs 행이 실제로 저장됐는지 (ai_query_logs.run_id 연결 판단)
@@ -202,6 +205,14 @@ class Tracer:
                          parent_step_id=parent_id, model=model, input_summary=redact(input))
         self.steps.append(rec)
         return rec
+
+    def context_refs_for(self, parent: StepRecord | None) -> dict[str, Any] | None:
+        """이 LLM 호출 앞에 같은 에이전트가 부른 도구 (이름·결과 크기) — 근거 구조."""
+        if parent is None:
+            return None
+        tools = [{"tool": s.name, "chars": s.output_chars, "error": bool(s.error)}
+                 for s in self.steps if s.kind == "tool" and s.parent_step_id == parent.step_id]
+        return {"tools": tools} if tools else None
 
     def totals(self) -> tuple[int, int, Decimal]:
         llm = [s for s in self.steps if s.kind == "llm"]
@@ -250,6 +261,11 @@ class Tracer:
                         cost_usd=None if x.cost_usd is None else Decimal(str(round(x.cost_usd, 6))),
                         latency_ms=x.latency_ms, started_at=x.started_at, error=x.error,
                     ) for x in sorted(self.steps, key=lambda y: y.seq)])
+                    # AI 호출 기록 (원문은 데모·관리자 본인만, 그 밖은 숫자·구조만)
+                    from app.agents import llm_calls
+
+                    llm_calls.save(db, self.llm_calls, run_id=self.run_id, owner_type=self.user_kind,
+                                   sources=self.sources or None)
                     db.commit()
                     self.persisted = True
                 except Exception:  # noqa: BLE001 — 기록 실패해도 답은 정상으로 나감
@@ -268,6 +284,8 @@ class LLMCall:
     model: str | None             # 응답이 알려 준 모델 (예: gpt-4o-mini-2024-07-18)
     requested_model: str | None = None   # 설정에서 요청한 모델 (예: gpt-4o-mini) — 단가 조회·응답 표시용
     idx: int = 0                          # 후보 번호 (같은 회사 모델 두 개를 구분)
+    record: Any = None                    # llm_calls.LLMCallRecord
+    t0: float = 0.0
     ok: bool = False
     text: str = ""
     error: BaseException | None = None
@@ -286,7 +304,14 @@ class LLMCallTracker(BaseCallbackHandler):
         self.agent_id = agent_id
         self.parent = parent
         self.calls: list[LLMCall] = []
+        self.standalone: list = []   # 실행에 묶이지 않는 호출 기록 (tracer 없음)
         self._open: dict[uuid.UUID, tuple[LLMCall, StepRecord | None]] = {}
+
+    def _keep(self, rec: Any) -> None:
+        if self.tracer is not None:
+            self.tracer.llm_calls.append(rec)
+        else:
+            self.standalone.append(rec)
 
     def result_for(self, idx: int) -> LLMCall | None:
         """후보 번호(llm._tagged 의 agent_candidate)별 마지막 호출 결과."""
@@ -305,6 +330,20 @@ class LLMCallTracker(BaseCallbackHandler):
             last_user = messages[0][-1].content if messages and messages[0] else None
             step = self.tracer.start("llm", f"{provider}:{model}", agent_id=self.agent_id, parent=self.parent,
                                      input=last_user, model=model)
+        # AI 호출 기록 — 시스템 프롬프트·보낸 사용자 프롬프트·설정·순위
+        from app.agents.llm_calls import LLMCallRecord
+
+        msgs = messages[0] if messages else []
+        system = "\n\n".join(str(m.content) for m in msgs if getattr(m, "type", "") == "system") or None
+        user = "\n\n".join(str(m.content) for m in msgs if getattr(m, "type", "") != "system") or None
+        call.record = LLMCallRecord(
+            feature=self.tracer.entry if self.tracer is not None else (md.get("agent_feature") or "chat"),
+            agent=self.agent_id, provider=provider, model=model, rank=int(md.get("agent_candidate", 0)) + 1,
+            settings=md.get("agent_settings"), system_text=system, user_text=user,
+            step_id=step.step_id if step is not None else None,
+            context_refs=self.tracer.context_refs_for(self.parent) if self.tracer is not None else None,
+        )
+        call.t0 = time.perf_counter()
         self._open[run_id] = (call, step)
 
     def on_llm_end(self, response: Any, *, run_id: uuid.UUID, **kwargs: Any) -> None:
@@ -325,6 +364,20 @@ class LLMCallTracker(BaseCallbackHandler):
         call.ok = bool(call.text)
         if not call.ok:
             call.error = EmptyResponseError("empty response")
+        rec = getattr(call, "record", None)
+        if rec is not None:
+            details = usage.get("input_token_details") or {}
+            rec.output_text, rec.response_model = call.text, call.model
+            rec.input_tokens, rec.output_tokens = call.input_tokens, call.output_tokens
+            rec.cache_tokens = details.get("cache_read")
+            rec.cost_usd = (cost_usd(call.model, call.input_tokens, call.output_tokens)
+                            if cost_usd(call.model, call.input_tokens, call.output_tokens) is not None
+                            else cost_usd(call.requested_model, call.input_tokens, call.output_tokens))
+            rec.latency_ms = int((time.perf_counter() - call.t0) * 1000)
+            rec.status = "ok" if call.ok else "error"
+            if not call.ok:
+                rec.error_code, rec.error_message = "empty", "빈 응답"
+            self._keep(rec)
         if step is not None:
             step.model = call.model
             step.input_tokens = call.input_tokens
@@ -345,6 +398,15 @@ class LLMCallTracker(BaseCallbackHandler):
             return
         call.ok = False
         call.error = error
+        rec = getattr(call, "record", None)
+        if rec is not None:
+            from app.agents.llm_calls import error_code_of, error_message_of
+
+            rec.status = "error"
+            rec.error_code = error_code_of(error, call.provider, call.requested_model)
+            rec.error_message = error_message_of(error)
+            rec.latency_ms = int((time.perf_counter() - call.t0) * 1000)
+            self._keep(rec)
         if step is not None:
             status = getattr(error, "status_code", None) or getattr(getattr(error, "response", None), "status_code", None)
             step.finish(error=f"{type(error).__name__}" + (f" (HTTP {status})" if status else ""))

@@ -96,6 +96,23 @@ async def _run_secret_expiry_check() -> None:
         log.exception("secret expiry check failed")
 
 
+async def _run_llm_raw_purge() -> None:
+    """AI 호출 기록 원문(보낸·받은 글)을 30일 뒤 지움 — 숫자·구조는 남김."""
+    from app.agents.llm_calls import purge_old_raw
+    from app.core import database
+
+    def _do() -> int:
+        with database.SessionLocal() as db:
+            return purge_old_raw(db)
+
+    try:
+        n = await asyncio.to_thread(_do)
+        if n:
+            log.info("AI 호출 기록 원문 %d건 지움 (30일 지남)", n)
+    except Exception:  # noqa: BLE001
+        log.exception("llm raw purge failed")
+
+
 async def _run_fx_refresh() -> None:
     from app.services import fx
 
@@ -115,6 +132,15 @@ def start_scheduler() -> None:
         _run_secret_expiry_check,
         trigger=CronTrigger.from_crontab("0 9 * * *", timezone=KST),
         id="secret-expiry-daily",
+        replace_existing=True,
+        coalesce=True,
+        max_instances=1,
+    )
+    # AI 호출 기록 원문 30일 정리 — 매일 03:30 KST
+    sched.add_job(
+        _run_llm_raw_purge,
+        trigger=CronTrigger.from_crontab("30 3 * * *", timezone=KST),
+        id="llm-raw-purge",
         replace_existing=True,
         coalesce=True,
         max_instances=1,

@@ -514,16 +514,28 @@ async def check_model(ref: ModelRef, *, force: bool = False) -> dict[str, Any]:
 
     if ref.provider not in providers() or not key_configured(ref.provider):
         return done("no_key")
+    from app.agents.llm import _tagged
+    from app.agents.llm_calls import save_standalone
+    from app.agents.tracing import LLMCallTracker
+
+    # AI 호출 기록 — 시험 호출은 시스템 호출(원문 저장), 실행에 묶이지 않음
+    tracker = LLMCallTracker(None, agent_id="model_check")
+    settings = {"max_tokens": 16, "timeout_s": CHECK_TIMEOUT_SECONDS, "max_retries": 0}
     t0 = time.perf_counter()
     try:
-        model = build_chat_model(ref.provider, ref.model, max_tokens=16, timeout=CHECK_TIMEOUT_SECONDS)
-        msg = await asyncio.wait_for(model.ainvoke([HumanMessage(content="ok 라고만 답해.")]),
+        model = _tagged(build_chat_model(ref.provider, ref.model, max_tokens=16, timeout=CHECK_TIMEOUT_SECONDS),
+                        ref.provider, ref.model, settings=settings, feature="model_check")
+        msg = await asyncio.wait_for(model.ainvoke([HumanMessage(content="ok 라고만 답해.")],
+                                                   config={"callbacks": [tracker]}),
                                      timeout=CHECK_TIMEOUT_SECONDS)
     except TimeoutError:
+        await asyncio.to_thread(save_standalone, tracker.standalone, owner_type="system")
         return done("timeout", latency_ms=int((time.perf_counter() - t0) * 1000))
     except Exception as e:  # noqa: BLE001 — 제공사 오류를 종류로 나눔
+        await asyncio.to_thread(save_standalone, tracker.standalone, owner_type="system")
         err = error_from_exception(e, ref.provider, ref.model)
         detail = redact(f"{err.title} — {err.body_excerpt or err.detail}", 200)
         return done(check_kind(err), detail=detail, latency_ms=int((time.perf_counter() - t0) * 1000))
+    await asyncio.to_thread(save_standalone, tracker.standalone, owner_type="system")
     latency = int((time.perf_counter() - t0) * 1000)
     return done("ok" if message_text(msg) else "empty", latency_ms=latency)
