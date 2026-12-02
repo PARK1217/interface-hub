@@ -200,7 +200,7 @@
               density="compact"
               class="mt-2"
             >
-              오늘 데모 AI 사용 한도(${{ userModels.demo_budget.limit_usd }})를 다 썼어요. 내일 다시 시도해 주세요 —
+              오늘 데모 AI 사용 한도를 다 썼어요. 내일 다시 시도해 주세요 —
               지금은 AI 없이 통계 표·과거 사례 검색 결과만 보여 드려요.
             </v-alert>
             <div class="d-flex align-center mt-2" style="gap: 8px">

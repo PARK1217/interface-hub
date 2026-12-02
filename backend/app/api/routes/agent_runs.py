@@ -1,6 +1,7 @@
 """에이전트 실행 기록 (백오피스) — 요청 목록 · 실행 흐름 · 단계별 펼쳐 보기 · 에이전트/모델별 사용량.
 
 권한: 감사 로그와 같음 (ADMIN · VIEWER). 다른 사용자의 질문 요약이 보이기 때문에 OPERATOR 는 제외.
+토큰 수·비용($·원)은 관리자(ADMIN)에게만 — VIEWER 응답에서는 빼고(None), 사용량 합계 API 는 ADMIN 전용 (12/02 사용자 결정).
 """
 
 from __future__ import annotations
@@ -26,6 +27,20 @@ router = APIRouter(prefix="/agent-runs", tags=["agent-runs"])
 USER_KIND_LABELS = {"admin": "관리자", "member": "회원", "demo": "데모"}
 
 _VIEW_ROLES = [UserRole.ADMIN, UserRole.VIEWER]
+_COST_ROLES = [UserRole.ADMIN]  # 토큰·비용을 볼 수 있는 역할
+
+
+def _is_admin(user) -> bool:
+    return getattr(user, "role", None) == UserRole.ADMIN
+
+
+def _hide_run_costs(r: RunOut) -> RunOut:
+    return r.model_copy(update={"total_input_tokens": None, "total_output_tokens": None, "total_cost_krw": None,
+                                "total_cost_usd": None, "unpriced_llm_calls": None})
+
+
+def _hide_step_costs(s: StepOut) -> StepOut:
+    return s.model_copy(update={"input_tokens": None, "output_tokens": None, "cost_krw": None, "cost_usd": None})
 
 # 그래프 노드 → 한국어 이름 (README·화면 공용)
 NODE_LABELS = {
@@ -52,12 +67,12 @@ class RunOut(BaseModel):
     route: str | None
     status: str
     outcome: str | None
-    total_input_tokens: int
-    total_output_tokens: int
+    total_input_tokens: int | None    # 관리자가 아니면 None (토큰·비용은 관리자만)
+    total_output_tokens: int | None
     total_cost_krw: Decimal | None    # = 달러 비용 × 화면 기준 환율 (환율·단가가 없으면 None)
     duration_ms: int | None
     llm_calls: int = 0
-    unpriced_llm_calls: int = 0   # 토큰은 있는데 단가표에 없는 모델의 호출 수 → "단가 없음"
+    unpriced_llm_calls: int | None = 0  # 토큰은 있는데 단가표에 없는 모델의 호출 수 → "단가 없음"
     total_cost_usd: float | None = None  # 환율이 없어도 달러로 보여 줌. 단가 모르는 호출이 있으면 None
     error: str | None
 
@@ -180,7 +195,7 @@ def list_runs(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
-    _=Depends(require_role(_VIEW_ROLES)),
+    user=Depends(require_role(_VIEW_ROLES)),
 ) -> list[RunOut]:
     """요청 목록 (최근 순)."""
     stmt = select(AgentRun)
@@ -193,7 +208,8 @@ def list_runs(
     runs = db.scalars(stmt.order_by(desc(AgentRun.started_at)).limit(limit).offset(offset)).all()
     counts = _llm_counts(db, [r.run_id for r in runs])
     rate = fx.current_rate()
-    return [_run_out(r, counts, rate) for r in runs]
+    out = [_run_out(r, counts, rate) for r in runs]
+    return out if _is_admin(user) else [_hide_run_costs(r) for r in out]
 
 
 def _since(period: str) -> datetime:
@@ -231,7 +247,7 @@ def _group(base: list[dict], keys: tuple[str, ...], rate: dict | None) -> list[U
 def usage(
     period: Literal["today", "month", "7d", "30d"] = "7d",
     db: Session = Depends(get_db),
-    _=Depends(require_role(_VIEW_ROLES)),
+    _=Depends(require_role(_COST_ROLES)),
 ) -> UsageOut:
     """LLM 토큰·비용 합계 (오늘 / 이번 달 / 7일 / 30일) — 에이전트×모델 · 모델별 · 기능별 · 사용자 구분별.
     비용(달러)은 단가표, 원화는 달러 × 기준 환율(ECOS → USD_KRW_RATE). 데모 하루 상한 대비 오늘 사용액도 함께."""
@@ -304,7 +320,7 @@ def graph_mermaid(_=Depends(require_role(_VIEW_ROLES))) -> dict:
 def get_run(
     run_id: uuid.UUID,
     db: Session = Depends(get_db),
-    _=Depends(require_role(_VIEW_ROLES)),
+    user=Depends(require_role(_VIEW_ROLES)),
 ) -> RunDetail:
     """실행 흐름 + 단계별 펼쳐 보기."""
     run = db.get(AgentRun, run_id)
@@ -329,4 +345,7 @@ def get_run(
             so.cost_usd = _step_usd(s.cost_usd, s.model, s.input_tokens, s.output_tokens)
             so.cost_krw = _krw(so.cost_usd, rate)
         step_out.append(so)
-    return RunDetail(run=_run_out(run, counts, rate), steps=step_out, path=path)
+    run_out = _run_out(run, counts, rate)
+    if not _is_admin(user):
+        run_out, step_out = _hide_run_costs(run_out), [_hide_step_costs(x) for x in step_out]
+    return RunDetail(run=run_out, steps=step_out, path=path)

@@ -59,9 +59,8 @@ def test_operator_is_blocked(client_as):
     assert c.get("/api/agent-runs").status_code == 403
 
 
-@pytest.mark.parametrize("role", [UserRole.ADMIN, UserRole.VIEWER])
-def test_list_detail_usage(client_as, role):
-    c = client_as(role)
+def test_list_detail_usage(client_as):
+    c = client_as(UserRole.ADMIN)
     runs = c.get("/api/agent-runs").json()
     # gpt-4o-mini 는 단가표에 있으므로 "단가 없음" 호출은 0
     assert runs[0]["route"] == "stats_agent" and runs[0]["llm_calls"] == 1 and runs[0]["unpriced_llm_calls"] == 0
@@ -82,3 +81,19 @@ def test_list_detail_usage(client_as, role):
 
     g = c.get("/api/agent-runs/graph").json()
     assert "안내 에이전트" in g["mermaid"] and g["labels"]["rca_agent"] == "장애 원인 분석"
+
+
+def test_viewer_sees_flow_but_no_tokens_or_costs(client_as):
+    # 12/02 결정: 토큰 수·비용($·원)은 관리자(ADMIN)에게만. VIEWER 는 흐름·모델 이름만
+    c = client_as(UserRole.VIEWER)
+    runs = c.get("/api/agent-runs").json()
+    r = runs[0]
+    assert r["route"] == "stats_agent" and r["llm_calls"] == 1
+    for k in ("total_input_tokens", "total_output_tokens", "total_cost_krw", "total_cost_usd", "unpriced_llm_calls"):
+        assert r[k] is None, k
+    d = c.get(f"/api/agent-runs/{c.run_id}").json()
+    llm = d["steps"][2]
+    assert llm["model"] == "gpt-4o-mini"  # 쓴 모델 이름은 남김
+    assert (llm["input_tokens"], llm["output_tokens"], llm["cost_usd"], llm["cost_krw"]) == (None, None, None, None)
+    assert d["run"]["total_cost_usd"] is None
+    assert c.get("/api/agent-runs/usage", params={"period": "today"}).status_code == 403

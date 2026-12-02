@@ -3,7 +3,7 @@
     <div class="d-flex align-center mb-4">
       <h2 class="text-h5">에이전트 실행 기록</h2>
       <v-chip class="ml-3" size="small" color="grey" variant="tonal" prepend-icon="mdi-shield-lock-outline">
-        ADMIN · VIEWER · 요약은 가려서 저장
+        ADMIN · VIEWER · 요약은 가려서 저장 · 토큰·비용은 ADMIN 만
       </v-chip>
       <v-spacer />
       <v-btn variant="text" prepend-icon="mdi-graph-outline" @click="showGraph = !showGraph">
@@ -22,7 +22,7 @@
     </v-expand-transition>
 
     <!-- 토큰·비용 합계 (오늘 / 이번 달 / 7일 / 30일) — 에이전트×모델 · 모델별 · 기능별 · 사용자 구분별 -->
-    <v-card class="mb-4">
+    <v-card v-if="isAdmin" class="mb-4">
       <v-card-title class="d-flex align-center flex-wrap ga-2">
         <span class="text-subtitle-1">토큰과 비용</span>
         <v-spacer />
@@ -190,13 +190,18 @@
               <div class="text-subtitle-2 mb-2">지나간 경로</div>
               <div ref="pathEl" class="mermaid-box" />
               <div class="d-flex flex-wrap ga-2 mt-3">
-                <v-chip size="small" variant="tonal" prepend-icon="mdi-arrow-down">입력 {{ num(detail.run.total_input_tokens) }}</v-chip>
-                <v-chip size="small" variant="tonal" prepend-icon="mdi-arrow-up">출력 {{ num(detail.run.total_output_tokens) }}</v-chip>
+                <!-- 토큰·비용은 관리자에게만 -->
+                <template v-if="isAdmin">
+                  <v-chip size="small" variant="tonal" prepend-icon="mdi-arrow-down">입력 {{ num(detail.run.total_input_tokens) }}</v-chip>
+                  <v-chip size="small" variant="tonal" prepend-icon="mdi-arrow-up">출력 {{ num(detail.run.total_output_tokens) }}</v-chip>
+                </template>
                 <v-chip v-if="detail.run.llm_calls === 0" size="small" variant="tonal">LLM 호출 없음</v-chip>
-                <v-chip v-else-if="detail.run.total_cost_usd !== null" size="small" variant="tonal" prepend-icon="mdi-cash">
-                  {{ costText(detail.run.total_cost_usd, detail.run.total_cost_krw) }}
-                </v-chip>
-                <v-chip v-else size="small" color="warning" variant="tonal">단가 없음</v-chip>
+                <template v-else-if="isAdmin">
+                  <v-chip v-if="detail.run.total_cost_usd !== null" size="small" variant="tonal" prepend-icon="mdi-cash">
+                    {{ costText(detail.run.total_cost_usd, detail.run.total_cost_krw) }}
+                  </v-chip>
+                  <v-chip v-else size="small" color="warning" variant="tonal">단가 없음</v-chip>
+                </template>
                 <v-chip v-if="detail.run.user_kind" size="small" variant="outlined">{{ kindName(detail.run.user_kind) }}</v-chip>
                 <v-chip v-if="detail.run.chosen_model" size="small" variant="outlined" title="사용자가 고른 모델">
                   고른 모델 {{ detail.run.chosen_model }}
@@ -214,10 +219,12 @@
                       <strong class="text-body-2">{{ stepTitle(s) }}</strong>
                       <v-chip v-if="s.model" size="x-small" variant="outlined">{{ s.model }}</v-chip>
                       <v-spacer />
-                      <span v-if="s.input_tokens !== null" class="text-caption">
-                        {{ num(s.input_tokens) }}/{{ num(s.output_tokens ?? 0) }} tok
-                      </span>
-                      <span v-else-if="s.kind === 'llm' && !s.error" class="text-caption text-warning">토큰 미제공</span>
+                      <template v-if="isAdmin">
+                        <span v-if="s.input_tokens !== null" class="text-caption">
+                          {{ num(s.input_tokens) }}/{{ num(s.output_tokens ?? 0) }} tok
+                        </span>
+                        <span v-else-if="s.kind === 'llm' && !s.error" class="text-caption text-warning">토큰 미제공</span>
+                      </template>
                       <span class="text-caption text-medium-emphasis ml-2">{{ s.latency_ms ?? 0 }} ms</span>
                     </div>
                   </v-expansion-panel-title>
@@ -227,7 +234,7 @@
                       <dt v-if="s.agent_id">에이전트</dt><dd v-if="s.agent_id">{{ agentLabel(s.agent_id) }}</dd>
                       <dt>받은 내용</dt><dd><pre>{{ s.input_summary || '-' }}</pre></dd>
                       <dt>낸 결과</dt><dd><pre>{{ s.output_summary || '-' }}</pre></dd>
-                      <template v-if="s.kind === 'llm'">
+                      <template v-if="s.kind === 'llm' && isAdmin">
                         <dt>토큰 (입/출)</dt>
                         <dd>{{ s.input_tokens ?? '미제공' }} / {{ s.output_tokens ?? '미제공' }}</dd>
                         <dt>비용</dt><dd>{{ s.cost_usd != null ? costText(s.cost_usd, s.cost_krw) : '단가 없음' }}</dd>
@@ -261,9 +268,12 @@ import {
   type UsagePeriod,
 } from '@/api/client';
 import { formatDateTime } from '@/utils/format';
+import { useAuthStore } from '@/stores/auth';
 
 const route = useRoute();
 const router = useRouter();
+const auth = useAuthStore();
+const isAdmin = computed(() => auth.isAdmin);
 
 const labels = ref<Record<string, string>>({});
 const graphText = ref('');
@@ -313,17 +323,22 @@ const usageHeaders = computed(() => {
     { title: '비용', key: 'cost', align: 'end' as const, sortable: false },
   ];
 });
-const runHeaders = [
+// 토큰·비용 칸은 관리자(ADMIN)에게만 — 그 밖의 역할(VIEWER)에는 칸 자체를 숨김 (서버도 값을 보내지 않음)
+const runHeaders = computed(() => [
   { title: '시각', key: 'started_at', width: 160 },
   { title: '진입', key: 'entry', width: 90 },
   { title: '요청 요약', key: 'request_summary' },
   { title: '경로', key: 'route', width: 150 },
   { title: '사용자', key: 'user_kind', width: 140 },
   { title: '상태', key: 'status', width: 170 },
-  { title: '토큰 (입/출)', key: 'tokens', align: 'end' as const, sortable: false },
-  { title: '비용', key: 'total_cost_krw', align: 'end' as const },
+  ...(isAdmin.value
+    ? [
+        { title: '토큰 (입/출)', key: 'tokens', align: 'end' as const, sortable: false },
+        { title: '비용', key: 'total_cost_krw', align: 'end' as const },
+      ]
+    : []),
   { title: '걸린 시간', key: 'duration_ms', align: 'end' as const },
-];
+]);
 const routeOptions = [
   { value: 'stats_agent', label: '통계 분석' },
   { value: 'config_agent', label: '설정 점검' },
@@ -419,6 +434,7 @@ async function loadGraph() {
   labels.value = res.data.labels;
 }
 async function loadUsage() {
+  if (!isAdmin.value) return; // 사용량·비용 합계는 관리자 전용 API
   usage.value = (await AgentRuns.usage(period.value)).data;
 }
 async function loadRuns() {

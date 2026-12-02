@@ -98,7 +98,7 @@ class UserModelsOut(BaseModel):
     default_label: str
     models: list[dict]            # {provider, model, label, display}
     user_kind: str | None
-    demo_budget: dict | None      # 데모 계정만: {limit_usd, used_usd, exceeded}
+    demo_budget: dict | None      # 데모 계정만: {exceeded} — 금액은 관리자에게만 (실행 기록 화면)
 
 
 def _model_choice(choice: ModelChoice | None, current: User):
@@ -183,7 +183,7 @@ async def user_models(current: User = Depends(get_current_user)) -> UserModelsOu
             with database.SessionLocal() as s:
                 return model_settings.demo_budget_status(s)
 
-        budget = await asyncio.to_thread(_b)
+        budget = {"exceeded": bool((await asyncio.to_thread(_b))["exceeded"])}
     return UserModelsOut(
         default_label=f"기본 · {model_settings.label_for(first)} · {first.model}" if first else "기본 (AI 꺼짐)",
         models=[model_settings.user_model_view(m) for m in model_settings.usable_user_models(kind)],

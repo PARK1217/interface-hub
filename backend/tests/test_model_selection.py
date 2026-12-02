@@ -205,6 +205,7 @@ def test_disallowed_model_is_rejected(cfg, sqlite_db):
     demo = _client(ai.router, _user("viewer", UserRole.VIEWER), sqlite_db)
     # 데모 계정: 비싼 sonnet 은 목록에도 없고, 요청하면 400
     models = demo.get("/api/ai/models").json()
+    assert models["demo_budget"] == {"exceeded": False}  # 데모 화면엔 금액을 보내지 않음
     assert [m["model"] for m in models["models"]] == ["gpt-6-luna"] and models["user_kind"] == "demo"
     assert models["models"][0]["display"] == "빠른 답 · gpt-6-luna"
     r = demo.post("/api/ai/ask", json={"question": "지금 장애 많은 곳", "model": {"provider": "anthropic",
@@ -267,7 +268,7 @@ def test_usage_totals_match_runs(cfg, sqlite_db, monkeypatch):
     _seed_runs(sqlite_db)
     with sqlite_db() as db:
         fx.save_rate(db, date(2026, 12, 2), Decimal("1324.7"))
-    c = _client(agent_runs.router, _user("viewer", UserRole.VIEWER), sqlite_db)
+    c = _client(agent_runs.router, _user("owner"), sqlite_db)  # 비용 합계는 관리자 전용
     u = c.get("/api/agent-runs/usage", params={"period": "month"}).json()
     steps_usd = sum(tracing.cost_usd(m, i, o) or 0 for m, i, o in [("gpt-6-luna", 1000, 200),
                                                                    ("claude-sonnet-5-5", 500, 100),
@@ -385,7 +386,7 @@ def test_usage_prefers_saved_dollars(cfg, sqlite_db):
         db.add(AgentStep(step_id=uuid.uuid4(), run_id=rid, seq=1, kind="llm", name="x", agent_id="stats_agent",
                          model="gpt-6-luna", input_tokens=10, output_tokens=5, cost_usd=Decimal("0.5"), started_at=now))
         db.commit()
-    c = _client(agent_runs.router, _user("viewer", UserRole.VIEWER), sqlite_db)
+    c = _client(agent_runs.router, _user("owner"), sqlite_db)  # 비용 합계는 관리자 전용
     u = c.get("/api/agent-runs/usage", params={"period": "today"}).json()
     assert u["total_cost_usd"] == pytest.approx(0.5)  # 그때 저장한 달러를 그대로 (단가가 바뀌어도 기록은 그대로)
     runs = c.get("/api/agent-runs").json()

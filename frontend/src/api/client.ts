@@ -271,8 +271,8 @@ export interface UserModelItem extends ModelRefItem {
   display: string;
 }
 export interface DemoBudget {
-  limit_usd: number | null;
-  used_usd: number;
+  limit_usd?: number | null; // 관리자 화면(실행 기록)에만
+  used_usd?: number;
   exceeded: boolean;
 }
 export interface UserModels {
@@ -478,12 +478,13 @@ export interface AgentRunItem {
   route: string | null;
   status: string;
   outcome: string | null;
-  total_input_tokens: number;
-  total_output_tokens: number;
+  // 토큰·비용은 관리자(ADMIN)에게만 — 그 밖의 역할에는 null
+  total_input_tokens: number | null;
+  total_output_tokens: number | null;
   total_cost_krw: string | null; // = 달러 × 기준 환율 (환율·단가가 없으면 null)
   duration_ms: number | null;
   llm_calls: number;
-  unpriced_llm_calls: number;
+  unpriced_llm_calls: number | null;
   total_cost_usd: number | null; // 환율이 없어도 달러로 표시. 단가 모르는 호출이 있으면 null
   error: string | null;
 }
