@@ -67,7 +67,7 @@
           </div>
           <v-progress-linear
             v-if="usage.demo_budget.limit_usd"
-            :model-value="Math.min(100, (usage.demo_budget.used_usd / usage.demo_budget.limit_usd) * 100)"
+            :model-value="Math.min(100, ((usage.demo_budget.used_usd ?? 0) / usage.demo_budget.limit_usd) * 100)"
             :color="usage.demo_budget.exceeded ? 'error' : 'success'"
             height="8"
             rounded
