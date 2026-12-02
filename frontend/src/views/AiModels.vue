@@ -118,8 +118,9 @@
         <v-card-title>사용자에게 보여 줄 모델</v-card-title>
         <v-card-subtitle class="text-wrap">
           질문 화면의 모델 고르기 칸과 답이 안 나올 때의 「다른 모델로 다시 물어보기」 버튼에 나오는 모델이에요.
-          체크하면 시험 호출로 확인합니다. 공개 데모 계정에는 싼 모델(데모 허용)만 보이고, 데모 계정 전체의 하루 비용이
-          {{ view.demo_daily_budget_usd != null ? `$${view.demo_daily_budget_usd}` : '(상한 없음)' }}을 넘으면 AI 를 멈춥니다.
+          체크하면 시험 호출로 확인합니다. 사용자 화면 이름은 비워 두면 자동(빠른 답 / 꼼꼼한 답)이에요.
+          공개 데모 계정에는 입력 단가가 ${{ view.demo_max_input_per_1m_usd }}/100만 토큰 이하인 모델(데모 허용)만 보이고,
+          데모 계정 전체의 하루 비용이 ${{ view.demo_daily_budget_usd }}을 넘으면 AI 를 멈춥니다.
         </v-card-subtitle>
         <v-card-text>
           <v-table density="compact">
@@ -127,7 +128,7 @@
               <tr>
                 <th style="width: 40px"></th>
                 <th>모델</th>
-                <th>사용자 화면 이름</th>
+                <th>사용자 화면 이름 (비우면 자동)</th>
                 <th class="text-right">단가 (100만 토큰당 입력/출력)</th>
                 <th>데모</th>
                 <th>상태</th>
@@ -147,7 +148,19 @@
                   <code class="ml-1">{{ m.model }}</code>
                   <span v-if="!m.key_configured" class="text-caption text-error ml-1">(키 없음)</span>
                 </td>
-                <td>{{ m.label }}</td>
+                <td style="min-width: 160px">
+                  <v-text-field
+                    v-if="userPicked.has(keyOf(m))"
+                    v-model="userLabels[keyOf(m)]"
+                    :placeholder="m.default_label"
+                    density="compact"
+                    variant="underlined"
+                    hide-details
+                    maxlength="20"
+                    :disabled="!view.can_edit || savingUsers"
+                  />
+                  <span v-else class="text-medium-emphasis">{{ m.default_label }}</span>
+                </td>
                 <td class="text-right text-caption">
                   {{ m.input_per_1m_usd != null ? `$${m.input_per_1m_usd} / $${m.output_per_1m_usd}` : '단가 없음' }}
                 </td>
@@ -209,6 +222,8 @@ const custom = reactive<Record<Level, [string, string]>>({ fast: ['', ''], balan
 const checks = reactive<Record<string, ModelCheck | null>>({});
 const checking = reactive<Record<string, boolean>>({});
 const userPicked = ref<Set<string>>(new Set());
+// 사용자 화면 쉬운 이름 (관리자 입력, 비우면 자동)
+const userLabels = ref<Record<string, string>>({});
 
 const PROVIDER_NAMES: Record<string, string> = { openai: 'OpenAI', anthropic: 'Anthropic' };
 function providerName(p: string) {
@@ -298,6 +313,7 @@ function applyView(v: AiModelsView) {
   }
   for (const m of v.user_models) if (m.check) checks[keyOf(m)] = m.check;
   userPicked.value = new Set(v.user_models.map(keyOf));
+  userLabels.value = Object.fromEntries(v.user_models.filter((m) => m.custom_label).map((m) => [keyOf(m), m.label]));
 }
 
 async function load() {
@@ -364,7 +380,12 @@ async function resetDefault() {
 async function saveUsers() {
   savingUsers.value = true;
   try {
-    const models = [...userPicked.value].map(parseKey).filter(Boolean) as ModelRefItem[];
+    const models = [...userPicked.value]
+      .map((k) => {
+        const r = parseKey(k);
+        return r ? { ...r, label: (userLabels.value[k] ?? '').trim() } : null;
+      })
+      .filter(Boolean) as (ModelRefItem & { label: string })[];
     applyView((await AiModels.saveUserModels(models)).data);
     toast('사용자 모델을 저장했어요.');
   } catch (e: any) {

@@ -122,6 +122,28 @@
       <v-col :cols="showHistory ? 8 : 12">
         <v-card class="mb-4">
           <v-card-text>
+            <!-- 답변 모델 칩 — 관리자가 허용한 모델이 있을 때만 (자동 = 관리자 1순위). 사용자 화면: 쉬운 이름 + 실제 이름 작게 -->
+            <div v-if="userModels && userModels.models.length" class="mb-2">
+              <v-menu location="bottom start">
+                <template #activator="{ props: menuProps }">
+                  <v-chip v-bind="menuProps" size="small" variant="tonal" prepend-icon="mdi-robot-outline"
+                          append-icon="mdi-menu-down" :disabled="loading">
+                    답변 모델: {{ selectedOption.label }}
+                    <span v-if="selectedOption.sub" class="ml-1 text-caption" style="opacity: 0.7">· {{ selectedOption.sub }}</span>
+                  </v-chip>
+                </template>
+                <v-list density="compact">
+                  <v-list-item
+                    v-for="o in modelOptions"
+                    :key="o.value ?? 'auto'"
+                    :active="o.value === selectedModel"
+                    :title="o.label"
+                    :subtitle="o.sub"
+                    @click="selectedModel = o.value"
+                  />
+                </v-list>
+              </v-menu>
+            </div>
             <v-textarea
               v-model="question"
               label="장애 상황을 자연어로 설명하세요"
@@ -183,29 +205,6 @@
             </v-alert>
             <div class="d-flex align-center mt-2" style="gap: 8px">
               <v-spacer />
-              <!-- 모델 고르기 — 관리자가 허용한 모델만 (사용자 화면: 쉬운 이름 + 실제 이름 작게) -->
-              <v-select
-                v-if="userModels && userModels.models.length"
-                v-model="selectedModel"
-                :items="modelOptions"
-                item-title="title"
-                item-value="value"
-                density="compact"
-                variant="outlined"
-                hide-details
-                label="모델"
-                prepend-inner-icon="mdi-robot-outline"
-                style="max-width: 300px"
-                :disabled="loading"
-              >
-                <template #item="{ props: itemProps, item }">
-                  <v-list-item v-bind="itemProps" :title="item.raw.label" :subtitle="item.raw.sub" />
-                </template>
-                <template #selection="{ item }">
-                  <span>{{ item.raw.label }}</span>
-                  <span v-if="item.raw.sub" class="ml-1 text-caption text-medium-emphasis">· {{ item.raw.sub }}</span>
-                </template>
-              </v-select>
               <v-btn color="primary" @click="ask()" :loading="loading" :disabled="!question.trim()">
                 <v-icon start icon="mdi-robot" /> 분석 요청
               </v-btn>
@@ -411,7 +410,7 @@
 // keep-alive include 매칭용 — 페이지 이동 후 돌아와도 답변/입력 상태 유지
 defineOptions({ name: 'AiAssistant' });
 
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import {
   AI,
   type AiHistoryItem,
@@ -500,15 +499,30 @@ const lastProvider = ref<string | null>(null);
 const lastModel = ref<string | null>(null);
 // 모델 고르기 — null = 관리자 1순위 (기본)
 const userModels = ref<UserModels | null>(null);
-const selectedModel = ref<string | null>(null);
+// 고른 답변 모델은 이 기기에만 기억 (저장소를 못 쓰면 매번 자동) — kitten 과 같음
+const MODEL_KEY = 'noahub_ai_model';
+function readSavedModel(): string | null {
+  try {
+    return localStorage.getItem(MODEL_KEY) || null; // 빈 값 = 자동
+  } catch {
+    return null;
+  }
+}
+const selectedModel = ref<string | null>(readSavedModel());
+watch(selectedModel, (v) => {
+  try {
+    localStorage.setItem(MODEL_KEY, v ?? '');
+  } catch {
+    /* 저장소를 못 쓰면 기억하지 않음 */
+  }
+});
 const retryModels = ref<UserModelItem[]>([]);
-const modelOptions = computed(() => [
-  { value: null, title: userModels.value?.default_label ?? '기본', label: '기본 (관리자 1순위)',
-    sub: userModels.value?.default_label.replace(/^기본 · /, '') ?? '' },
-  ...(userModels.value?.models ?? []).map((m) => ({
-    value: `${m.provider}:${m.model}`, title: m.display, label: m.label, sub: m.model,
-  })),
+const modelOptions = computed<{ value: string | null; label: string; sub: string }[]>(() => [
+  // 자동 = 관리자 1순위 (실제 이름은 작게)
+  { value: null, label: '자동', sub: userModels.value?.default_label.replace(/^기본 · /, '') ?? '' },
+  ...(userModels.value?.models ?? []).map((m) => ({ value: `${m.provider}:${m.model}`, label: m.label, sub: m.model })),
 ]);
+const selectedOption = computed(() => modelOptions.value.find((o) => o.value === selectedModel.value) ?? modelOptions.value[0]);
 
 function parseModelKey(key: string | null): ModelRefItem | null {
   if (!key) return null;

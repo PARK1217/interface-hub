@@ -562,8 +562,9 @@ export interface ModelCheck extends ModelRefItem {
   checked_at: string;
 }
 export interface ModelCatalogItem extends ModelRefItem {
-  label: string;
-  demo: boolean;
+  label: string; // 지금 쉬운 이름 (관리자 입력 → 없으면 기본값)
+  default_label: string; // 자동 기본값 (luna·haiku·mini "빠른 답", 그 밖 "꼼꼼한 답")
+  demo: boolean; // 입력 단가가 데모 기준 이하 (자동)
   input_per_1m_usd: number | null;
   output_per_1m_usd: number | null;
   key_configured: boolean;
@@ -581,11 +582,12 @@ export interface AiModelsView {
   levels: ModelLevel[];
   catalog: ModelCatalogItem[];
   providers: { provider: string; key_configured: boolean }[];
-  user_models: (UserModelItem & { demo: boolean; check: ModelCheck | null })[];
+  user_models: (UserModelItem & { demo: boolean; check: ModelCheck | null; custom_label: boolean })[];
   updated_at: string | null;
   can_edit: boolean;
   is_demo_account: boolean;
   demo_daily_budget_usd: number | null;
+  demo_max_input_per_1m_usd: number;
 }
 
 export const AiModels = {
@@ -594,6 +596,6 @@ export const AiModels = {
     api.post<ModelCheck>('/admin/ai-models/check', { ...ref, force }, { timeout: 60_000 }),
   save: (chains: Record<string, ModelRefItem[]> | null) =>
     api.put<AiModelsView>('/admin/ai-models', { chains }, { timeout: 120_000 }),
-  saveUserModels: (models: ModelRefItem[]) =>
+  saveUserModels: (models: (ModelRefItem & { label?: string })[]) =>
     api.put<AiModelsView>('/admin/ai-models/user-models', { models }, { timeout: 120_000 }),
 };
