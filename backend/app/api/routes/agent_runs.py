@@ -19,8 +19,11 @@ from app.agents.tracing import cost_usd
 from app.api.deps import get_db, require_role
 from app.core.time import now_kst
 from app.models import AgentRun, AgentStep, UserRole
+from app.services import fx
 
 router = APIRouter(prefix="/agent-runs", tags=["agent-runs"])
+
+USER_KIND_LABELS = {"admin": "관리자", "member": "회원", "demo": "데모"}
 
 _VIEW_ROLES = [UserRole.ADMIN, UserRole.VIEWER]
 
@@ -43,16 +46,18 @@ class RunOut(BaseModel):
     finished_at: datetime | None
     entry: str
     user_ref: str | None
+    user_kind: str | None = None      # admin | member | demo
+    chosen_model: str | None = None   # 사용자가 고른 모델 (없으면 관리자 1순위)
     request_summary: str | None
     route: str | None
     status: str
     outcome: str | None
     total_input_tokens: int
     total_output_tokens: int
-    total_cost_krw: Decimal
+    total_cost_krw: Decimal | None    # = 달러 비용 × 화면 기준 환율 (환율·단가가 없으면 None)
     duration_ms: int | None
     llm_calls: int = 0
-    unpriced_llm_calls: int = 0   # 토큰은 있는데 단가·환율이 없어 비용 NULL 인 호출 수 → "단가 확인 필요"
+    unpriced_llm_calls: int = 0   # 토큰은 있는데 단가표에 없는 모델의 호출 수 → "단가 없음"
     total_cost_usd: float | None = None  # 환율이 없어도 달러로 보여 줌. 단가 모르는 호출이 있으면 None
     error: str | None
 
@@ -83,55 +88,81 @@ class RunDetail(BaseModel):
 
 
 class UsageRow(BaseModel):
-    agent_id: str | None
-    model: str | None
+    agent_id: str | None = None
+    model: str | None = None
+    user_kind: str | None = None
     calls: int
     input_tokens: int
     output_tokens: int
-    cost_krw: Decimal | None      # 단가 있는 호출만 합산. 전부 없으면 None
-    unpriced_calls: int
-    cost_usd: float | None = None  # 이 모델의 달러 비용(단가를 모르면 None)
+    cost_krw: Decimal | None      # = cost_usd × 기준 환율. 환율이 없거나 단가를 모르면 None
+    unpriced_calls: int           # 토큰은 있는데 단가표에 없는 모델의 호출 수 → "단가 없음"
+    cost_usd: float | None = None  # 단가를 아는 호출만 합산. 전부 모르면 None
+
+
+class FxOut(BaseModel):
+    rate: float
+    date: str | None              # 환율 기준일 (ECOS). .env 고정값이면 None
+    source: str
+
+
+class DemoBudgetOut(BaseModel):
+    limit_usd: float | None
+    used_usd: float               # 오늘(KST) 데모 계정 비용
+    exceeded: bool
 
 
 class UsageOut(BaseModel):
     period: str
     since: datetime
     runs: int
-    rows: list[UsageRow]
+    rows: list[UsageRow]          # 에이전트 × 모델
+    by_model: list[UsageRow] = []
+    by_agent: list[UsageRow] = []
+    by_user_kind: list[UsageRow] = []
     total_input_tokens: int
     total_output_tokens: int
-    total_cost_krw: Decimal
-    total_cost_usd: float = 0.0   # 단가를 아는 행만 합산
+    total_cost_krw: Decimal | None
+    total_cost_usd: float = 0.0   # 단가를 아는 호출만 합산
+    unpriced_calls: int = 0
+    fx: FxOut | None = None       # 원화 계산에 쓴 환율 (없으면 달러로만 표시)
+    demo_budget: DemoBudgetOut | None = None
 
 
 def _llm_counts(db: Session, run_ids: list[uuid.UUID]) -> dict[uuid.UUID, tuple[int, int, float | None]]:
-    """요청별 (LLM 호출 수, 원화 단가 없는 호출 수, 달러 비용 — 단가 모르는 호출이 있으면 None)."""
+    """요청별 (LLM 호출 수, 단가 없는 호출 수, 달러 비용 — 단가 모르는 호출이 있으면 None)."""
     if not run_ids:
         return {}
     rows = db.execute(
-        select(AgentStep.run_id, AgentStep.model, AgentStep.input_tokens, AgentStep.output_tokens, AgentStep.cost_krw)
+        select(AgentStep.run_id, AgentStep.model, AgentStep.input_tokens, AgentStep.output_tokens)
         .where(AgentStep.run_id.in_(run_ids))
         .where(AgentStep.kind == "llm")
     ).all()
     out: dict[uuid.UUID, list] = {}
-    for run_id, model, inp, outp, krw in rows:
+    for run_id, model, inp, outp in rows:
         acc = out.setdefault(run_id, [0, 0, 0.0])
         acc[0] += 1
-        if krw is None and inp is not None:
-            acc[1] += 1
         usd = cost_usd(model, inp, outp)
+        if usd is None and inp is not None:
+            acc[1] += 1
         acc[2] = None if usd is None or acc[2] is None else acc[2] + usd
     return {k: (v[0], v[1], v[2]) for k, v in out.items()}
 
 
-def _run_out(r: AgentRun, counts: dict[uuid.UUID, tuple[int, int, float | None]]) -> RunOut:
+def _krw(usd: float | None, rate: dict | None) -> Decimal | None:
+    if usd is None or rate is None:
+        return None
+    return Decimal(str(round(usd * rate["rate"], 2)))
+
+
+def _run_out(r: AgentRun, counts: dict[uuid.UUID, tuple[int, int, float | None]], rate: dict | None) -> RunOut:
     dur = int((r.finished_at - r.started_at).total_seconds() * 1000) if r.finished_at and r.started_at else None
     calls, unpriced, usd = counts.get(r.run_id, (0, 0, 0.0))
     return RunOut(
         run_id=r.run_id, started_at=r.started_at, finished_at=r.finished_at, entry=r.entry, user_ref=r.user_ref,
+        user_kind=r.user_kind, chosen_model=r.chosen_model,
         request_summary=r.request_summary, route=r.route, status=r.status, outcome=r.outcome,
         total_input_tokens=r.total_input_tokens, total_output_tokens=r.total_output_tokens,
-        total_cost_krw=r.total_cost_krw, duration_ms=dur, llm_calls=calls, unpriced_llm_calls=unpriced,
+        total_cost_krw=_krw(usd, rate), duration_ms=dur, llm_calls=calls, unpriced_llm_calls=unpriced,
         total_cost_usd=usd, error=r.error,
     )
 
@@ -156,40 +187,86 @@ def list_runs(
         stmt = stmt.where(AgentRun.entry == entry)
     runs = db.scalars(stmt.order_by(desc(AgentRun.started_at)).limit(limit).offset(offset)).all()
     counts = _llm_counts(db, [r.run_id for r in runs])
-    return [_run_out(r, counts) for r in runs]
+    rate = fx.current_rate()
+    return [_run_out(r, counts, rate) for r in runs]
+
+
+def _since(period: str) -> datetime:
+    now = now_kst()
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    if period == "today":
+        return midnight
+    if period == "month":
+        return midnight.replace(day=1)
+    return now - timedelta(days=7 if period == "7d" else 30)
+
+
+def _group(base: list[dict], keys: tuple[str, ...], rate: dict | None) -> list[UsageRow]:
+    """(에이전트, 모델, 사용자 구분) 기본 행을 keys 기준으로 묶음. 비용은 단가를 아는 호출만 더함."""
+    acc: dict[tuple, dict] = {}
+    for r in base:
+        k = tuple(r[x] for x in keys)
+        g = acc.setdefault(k, {"calls": 0, "input_tokens": 0, "output_tokens": 0, "usd": None, "unpriced": 0})
+        g["calls"] += r["calls"]
+        g["input_tokens"] += r["input_tokens"]
+        g["output_tokens"] += r["output_tokens"]
+        g["unpriced"] += r["unpriced"]
+        if r["usd"] is not None:
+            g["usd"] = (g["usd"] or 0.0) + r["usd"]
+    out = [
+        UsageRow(**dict(zip(keys, k, strict=True)), calls=g["calls"], input_tokens=g["input_tokens"],
+                 output_tokens=g["output_tokens"], cost_usd=None if g["usd"] is None else round(g["usd"], 6),
+                 cost_krw=_krw(g["usd"], rate), unpriced_calls=g["unpriced"])
+        for k, g in acc.items()
+    ]
+    return sorted(out, key=lambda x: (-(x.cost_usd or 0), -x.input_tokens))
 
 
 @router.get("/usage", response_model=UsageOut)
 def usage(
-    period: Literal["today", "7d", "30d"] = "7d",
+    period: Literal["today", "month", "7d", "30d"] = "7d",
     db: Session = Depends(get_db),
     _=Depends(require_role(_VIEW_ROLES)),
 ) -> UsageOut:
-    """에이전트별·모델별 LLM 토큰·비용 합계 (오늘 / 7일 / 30일)."""
-    now = now_kst()
-    since = now.replace(hour=0, minute=0, second=0, microsecond=0) if period == "today" else (
-        now - timedelta(days=7 if period == "7d" else 30))
-    unpriced = func.sum(case(((AgentStep.cost_krw.is_(None)) & (AgentStep.input_tokens.is_not(None)), 1), else_=0))
+    """LLM 토큰·비용 합계 (오늘 / 이번 달 / 7일 / 30일) — 에이전트×모델 · 모델별 · 기능별 · 사용자 구분별.
+    비용(달러)은 단가표, 원화는 달러 × 기준 환율(ECOS → USD_KRW_RATE). 데모 하루 상한 대비 오늘 사용액도 함께."""
+    since = _since(period)
+    with_tokens = func.sum(case((AgentStep.input_tokens.is_not(None), 1), else_=0))
     rows = db.execute(
         select(
-            AgentStep.agent_id, AgentStep.model, func.count(AgentStep.step_id),
+            AgentStep.agent_id, AgentStep.model, AgentRun.user_kind, func.count(AgentStep.step_id),
             func.coalesce(func.sum(AgentStep.input_tokens), 0), func.coalesce(func.sum(AgentStep.output_tokens), 0),
-            func.sum(AgentStep.cost_krw), unpriced,
+            with_tokens,
         )
+        .join(AgentRun, AgentRun.run_id == AgentStep.run_id)
         .where(AgentStep.kind == "llm")
         .where(AgentStep.started_at >= since)
-        .group_by(AgentStep.agent_id, AgentStep.model)
-        .order_by(desc(func.coalesce(func.sum(AgentStep.input_tokens), 0)))
+        .group_by(AgentStep.agent_id, AgentStep.model, AgentRun.user_kind)
     ).all()
-    out = [UsageRow(agent_id=r[0], model=r[1], calls=int(r[2]), input_tokens=int(r[3]), output_tokens=int(r[4]),
-                    cost_krw=r[5], unpriced_calls=int(r[6] or 0), cost_usd=cost_usd(r[1], int(r[3]), int(r[4])))
-           for r in rows]
+    base = []
+    for agent_id, model, kind, calls, tin, tout, n_tok in rows:
+        usd = cost_usd(model, int(tin), int(tout)) if int(n_tok or 0) else 0.0
+        base.append({"agent_id": agent_id, "model": model, "user_kind": kind, "calls": int(calls),
+                     "input_tokens": int(tin), "output_tokens": int(tout), "usd": usd,
+                     "unpriced": int(n_tok or 0) if usd is None else 0})
+    rate = fx.current_rate()
+    from app.agents.model_settings import demo_budget_status
+
     runs = db.scalar(select(func.count(AgentRun.run_id)).where(AgentRun.started_at >= since)) or 0
+    total_usd = sum(r["usd"] for r in base if r["usd"] is not None)
     return UsageOut(
-        period=period, since=since, runs=int(runs), rows=out,
-        total_input_tokens=sum(r.input_tokens for r in out), total_output_tokens=sum(r.output_tokens for r in out),
-        total_cost_krw=sum((r.cost_krw for r in out if r.cost_krw is not None), Decimal("0")),
-        total_cost_usd=sum(r.cost_usd for r in out if r.cost_usd is not None),
+        period=period, since=since, runs=int(runs),
+        rows=_group(base, ("agent_id", "model"), rate),
+        by_model=_group(base, ("model",), rate),
+        by_agent=_group(base, ("agent_id",), rate),
+        by_user_kind=_group(base, ("user_kind",), rate),
+        total_input_tokens=sum(r["input_tokens"] for r in base),
+        total_output_tokens=sum(r["output_tokens"] for r in base),
+        total_cost_usd=round(total_usd, 6),
+        total_cost_krw=_krw(total_usd, rate),
+        unpriced_calls=sum(r["unpriced"] for r in base),
+        fx=FxOut(**rate) if rate else None,
+        demo_budget=DemoBudgetOut(**demo_budget_status(db)),
     )
 
 
@@ -229,10 +306,13 @@ def get_run(
             path.append(node)
     path.append("__end__")
     counts = _llm_counts(db, [run.run_id])
+    rate = fx.current_rate()
     step_out = []
     for s in steps:
         so = StepOut.model_validate(s, from_attributes=True)
+        so.cost_krw = None
         if s.kind == "llm":
             so.cost_usd = cost_usd(s.model, s.input_tokens, s.output_tokens)
+            so.cost_krw = _krw(so.cost_usd, rate)
         step_out.append(so)
-    return RunDetail(run=_run_out(run, counts), steps=step_out, path=path)
+    return RunDetail(run=_run_out(run, counts, rate), steps=step_out, path=path)

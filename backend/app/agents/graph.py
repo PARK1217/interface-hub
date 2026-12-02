@@ -16,6 +16,8 @@ import logging
 
 from langgraph.graph import END, START, StateGraph
 
+from app.agents import model_settings
+from app.agents.model_settings import ModelRef
 from app.agents.nodes import (
     after_guard,
     after_rca,
@@ -101,17 +103,25 @@ async def _run(state: AgentState) -> dict:
 
 
 async def run_ask(question: str, *, top_k: int = 3, actor_user_id: int | None = None,
-                  actor_username: str | None = None) -> dict:
-    """채팅 질의 (/ai/ask)."""
-    tracer = Tracer(entry="chat", user_id=actor_user_id, request=question)
+                  actor_username: str | None = None, user_kind: str | None = None,
+                  model_choice: ModelRef | None = None) -> dict:
+    """채팅 질의 (/ai/ask). model_choice: 사용자가 고른 모델 (그 모델 하나만 시도)."""
+    await model_settings.refresh()
+    tracer = Tracer(entry="chat", user_id=actor_user_id, request=question, user_kind=user_kind,
+                    chosen_model=model_choice.key if model_choice else None)
     return await _run({"entry": "chat", "question": question, "top_k": top_k, "incident_id": None,
-                       "actor_user_id": actor_user_id, "actor_username": actor_username, "tracer": tracer})
+                       "actor_user_id": actor_user_id, "actor_username": actor_username, "tracer": tracer,
+                       "user_kind": user_kind, "model_choice": model_choice})
 
 
-async def run_rca(incident_id: int, *, actor_user_id: int | None = None, actor_username: str | None = None) -> dict:
+async def run_rca(incident_id: int, *, actor_user_id: int | None = None, actor_username: str | None = None,
+                  user_kind: str | None = None, model_choice: ModelRef | None = None) -> dict:
     """장애 화면 "원인 분석" (/ai/rca)."""
+    await model_settings.refresh()
     question = f"장애 #{incident_id} 원인 분석"
-    tracer = Tracer(entry="incident", user_id=actor_user_id, request=question)
+    tracer = Tracer(entry="incident", user_id=actor_user_id, request=question, user_kind=user_kind,
+                    chosen_model=model_choice.key if model_choice else None)
     return await _run({"entry": "incident", "question": question, "top_k": 3, "incident_id": incident_id,
                        "actor_user_id": actor_user_id, "actor_username": actor_username, "tracer": tracer,
-                       "qhash": "", "rule_intent": "root_cause"})
+                       "qhash": "", "rule_intent": "root_cause", "user_kind": user_kind,
+                       "model_choice": model_choice})

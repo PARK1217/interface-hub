@@ -77,9 +77,9 @@ get_settings.cache_clear()
 import app.core.config as cfg
 import app.services.ai.llm as L
 fake = lambda: Settings(
-    ai_provider='mistral',
-    ai_model='mistral-large-latest',
-    mistral_api_key='sk-deliberately-invalid-key-for-test-12345',
+    ai_provider='anthropic',
+    ai_model='claude-haiku-5-5',
+    anthropic_api_key='sk-deliberately-invalid-key-for-test-12345',
 )
 cfg.get_settings = fake
 L.get_settings = fake

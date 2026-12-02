@@ -18,10 +18,17 @@ from app.services.ai.rag import NO_MATCH_THRESHOLD, RagService, llm_status, scor
 router = APIRouter(prefix="/ai", tags=["ai"])
 
 
+class ModelChoice(BaseModel):
+    """사용자가 고른 모델 — 관리자가 허용한 것만 (GET /ai/models)."""
+    provider: str
+    model: str
+
+
 class AskRequest(BaseModel):
     question: str
     interface_id: int | None = None
     top_k: int = 3
+    model: ModelChoice | None = None  # 비우면 관리자 1순위 → 2순위 → 기본 순서
 
 
 class LLMErrorOut(BaseModel):
@@ -37,8 +44,9 @@ class LLMErrorOut(BaseModel):
 
 
 class LLMAttemptOut(BaseModel):
-    """Fallback 체인 시도 중 실패한 프로바이더 기록."""
+    """대체 순서 시도 중 실패한 모델 기록."""
     provider: str
+    model: str | None = None
     kind: str
     status: int | None = None
     title: str
@@ -76,10 +84,33 @@ class AskResponse(BaseModel):
     # 에이전트 전환 후 추가 — 실제로 일한 에이전트 / 실행 기록 id (백오피스 /agent-runs)
     route: str | None = None
     run_id: str | None = None
+    # 모든 모델이 실패했을 때 — 사용자가 고를 수 있는 다른 모델 ("다른 모델로 다시 물어보기")
+    retry_models: list[dict] = []
 
 
 class RcaRequest(BaseModel):
     incident_id: int
+    model: ModelChoice | None = None
+
+
+class UserModelsOut(BaseModel):
+    """질문 화면 모델 고르기 칸."""
+    default_label: str
+    models: list[dict]            # {provider, model, label, display}
+    user_kind: str | None
+    demo_budget: dict | None      # 데모 계정만: {limit_usd, used_usd, exceeded}
+
+
+def _model_choice(choice: ModelChoice | None, current: User):
+    """고른 모델이 이 사용자에게 허용된 것인지 확인. 아니면 400."""
+    from app.agents import model_settings
+
+    if choice is None:
+        return None
+    ref = model_settings.ModelRef(choice.provider.strip().lower(), choice.model.strip())
+    if ref not in model_settings.usable_user_models(model_settings.user_kind(current)):
+        raise HTTPException(status_code=400, detail="고를 수 없는 모델이에요. 화면을 새로 고친 뒤 다시 시도해 주세요.")
+    return ref
 
 
 class AnomalyResponse(BaseModel):
@@ -128,8 +159,37 @@ async def ask(
 
     캐시 hit 시 LLM 호출 / TF-IDF 검색 모두 스킵하고 즉시 반환.
     """
+    from app.agents import model_settings
+
+    await model_settings.refresh()
+    choice = _model_choice(payload.model, current)
     rag = RagService(db)
-    return AskResponse(**(await rag.ask(payload.question, top_k=payload.top_k, actor=current)))
+    return AskResponse(**(await rag.ask(payload.question, top_k=payload.top_k, actor=current, model_choice=choice)))
+
+
+@router.get("/models", response_model=UserModelsOut)
+async def user_models(current: User = Depends(get_current_user)) -> UserModelsOut:
+    """질문 화면에서 고를 수 있는 모델 (관리자가 허용 + 키 있음, 데모 계정은 싼 모델만) + 데모 오늘 사용액."""
+    from app.agents import model_settings
+
+    await model_settings.refresh()
+    kind = model_settings.user_kind(current)
+    first = next(iter(model_settings.candidate_models("balanced", user_kind=kind)), None)
+    budget = None
+    if kind == "demo":
+        def _b():
+            from app.core import database
+
+            with database.SessionLocal() as s:
+                return model_settings.demo_budget_status(s)
+
+        budget = await asyncio.to_thread(_b)
+    return UserModelsOut(
+        default_label=f"기본 · {model_settings.label_for(first)} · {first.model}" if first else "기본 (AI 꺼짐)",
+        models=[model_settings.user_model_view(m) for m in model_settings.usable_user_models(kind)],
+        user_kind=kind,
+        demo_budget=budget,
+    )
 
 
 @router.post("/rca", response_model=AskResponse)
@@ -148,8 +208,12 @@ async def rca(
 
     if not await asyncio.to_thread(_exists):
         raise HTTPException(status_code=404, detail="incident not found")
+    from app.agents import model_settings
+
+    await model_settings.refresh()
+    choice = _model_choice(payload.model, current)
     rag = RagService(db)
-    return AskResponse(**(await rag.analyze_incident(payload.incident_id, actor=current)))
+    return AskResponse(**(await rag.analyze_incident(payload.incident_id, actor=current, model_choice=choice)))
 
 
 @router.get("/anomaly/{interface_id}", response_model=AnomalyResponse)

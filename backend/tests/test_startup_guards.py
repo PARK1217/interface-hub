@@ -20,7 +20,8 @@ def test_missing_run_id_column_stops_startup():
     engine = create_engine("sqlite+pysqlite://")
     with engine.begin() as conn:  # 마이그레이션이 실패해 run_id 가 없는 옛 테이블
         conn.execute(text("CREATE TABLE ai_query_logs (id INTEGER PRIMARY KEY, question TEXT)"))
-    with pytest.raises(RuntimeError, match="ai_query_logs.run_id"):
+        conn.execute(text("CREATE TABLE agent_runs (run_id TEXT PRIMARY KEY)"))  # user_kind 등 새 칸도 없음
+    with pytest.raises(RuntimeError, match="ai_query_logs.run_id.*agent_runs.user_kind"):
         verify_required_columns(engine)
 
     ok = create_engine("sqlite+pysqlite://")

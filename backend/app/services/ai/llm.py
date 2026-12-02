@@ -1,4 +1,4 @@
-"""LLM 프로바이더 설정·오류 분류 — Mistral / Anthropic / HuggingFace / OpenAI.
+"""LLM 제공사 설정·오류 분류 — OpenAI · Anthropic.
 
 설계 메모:
 - 실제 호출은 LangChain 채팅 모델 어댑터(app/agents/llm.py)가 합니다. 이 모듈은
@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 
 import httpx
@@ -22,11 +23,11 @@ from app.core.config import get_settings
 log = logging.getLogger("noahub.ai.llm")
 
 # 프로바이더별 기본 모델 (ai_model 미지정 시)
+# 2026-12: 제공사는 OpenAI · Anthropic 두 곳만 (Mistral·HuggingFace 정리). 기본 1순위 OpenAI, 2순위 Anthropic.
+PROVIDERS: tuple[str, ...] = ("openai", "anthropic")
 _DEFAULT_MODELS = {
-    "mistral": "mistral-large-latest",
-    "anthropic": "claude-sonnet-5-5",  # 기존 claude-3-5-sonnet-20240620 은 2025-10-28 종료
-    "huggingface": "meta-llama/Llama-3-70b-instruct",
-    "openai": "gpt-4o-mini",
+    "openai": "gpt-6-luna",
+    "anthropic": "claude-haiku-5-5",
 }
 
 # 응답 본문 일부만 사용자에게 노출 (전체는 너무 길고 secret 위험)
@@ -53,6 +54,8 @@ class LLMError:
 
       [프로바이더 측 일시 장애 — 잠시 후 재시도]
       - "rate_limited":      429 — 한도 초과 (분당/일당)
+      - "no_credit":         크레딧(잔액) 부족 — OpenAI 429 insufficient_quota, Anthropic "credit balance is too low"
+      - "budget_exceeded":   공개 데모 하루 비용 상한 도달 (LLM 을 부르지 않음)
       - "server_error":      500 — 프로바이더 내부 오류
       - "gateway_unreachable": 502/503/504 — 프로바이더 게이트웨이/일시 점검
 
@@ -68,8 +71,8 @@ class LLMError:
     kind: str
     provider: str
     title: str           # UI 헤더 — "API 키 인증 실패" 같은 한 줄
-    detail: str          # 상세 사유 한 줄 — "Mistral 이 401 을 반환했습니다."
-    suggestion: str      # 권장 조치 한 줄 — "backend/.env 의 MISTRAL_API_KEY 를 새 키로 교체하세요."
+    detail: str          # 상세 사유 한 줄 — "openai 가 401 을 반환했습니다."
+    suggestion: str      # 권장 조치 한 줄 — "backend/.env 의 OPENAI_API_KEY 를 새 키로 교체하세요."
     status: int | None = None
     body_excerpt: str | None = None
 
@@ -92,12 +95,12 @@ class LLMError:
 
 
 def is_configured() -> bool:
-    """현재 설정된 프로바이더에 유효한 키가 있는지."""
+    """LLM 을 쓸 수 있는지 — AI_PROVIDER 가 fallback 이 아니고 OpenAI·Anthropic 키가 하나라도 있음."""
     s = get_settings()
     p = (s.ai_provider or "").lower()
     if p in ("", "fallback"):
         return False
-    return bool(_get_key(p))
+    return any(_get_key(x) for x in PROVIDERS)
 
 
 def current_provider() -> str:
@@ -116,11 +119,14 @@ def current_model() -> str | None:
 def _get_key(provider: str) -> str | None:
     s = get_settings()
     return {
-        "mistral": s.mistral_api_key,
         "anthropic": s.anthropic_api_key,
-        "huggingface": s.huggingface_api_key,
         "openai": s.openai_api_key,
     }.get(provider)
+
+
+def key_configured(provider: str) -> bool:
+    """키 있음/없음만 (값은 돌려주지 않음)."""
+    return bool(_get_key(provider))
 
 
 def _excerpt(text: str | None) -> str | None:
@@ -131,19 +137,18 @@ def _excerpt(text: str | None) -> str | None:
 
 
 def resolve_chain() -> list[str]:
-    """시도할 프로바이더 순서.
+    """기본 제공사 순서 (관리자 설정이 없을 때 · 관리자 1·2순위가 모두 실패했을 때).
 
-    1. settings.ai_fallback_chain (쉼표 구분) 이 있으면 그대로 사용.
-    2. 없으면 settings.ai_provider 를 맨 앞에 두고, 키가 설정된 나머지 프로바이더를
-       mistral → anthropic → openai → huggingface 순으로 자동 추가.
+    1. settings.ai_fallback_chain (쉼표 구분) 이 있으면 그 순서. 지원하지 않는 이름(옛 mistral 등)은 뺌.
+    2. 없으면 settings.ai_provider 를 맨 앞에 두고, 키가 설정된 나머지를 openai → anthropic 순으로.
     """
     s = get_settings()
     primary = (s.ai_provider or "").lower()
     chain_env = (s.ai_fallback_chain or "").strip()
     if chain_env:
-        return [p.strip().lower() for p in chain_env.split(",") if p.strip()]
-    default_order = ("mistral", "anthropic", "openai", "huggingface")
-    configured = [p for p in default_order if _get_key(p)]
+        names = [p.strip().lower() for p in chain_env.split(",") if p.strip()]
+        return [p for i, p in enumerate(names) if p in PROVIDERS and p not in names[:i]]
+    configured = [p for p in PROVIDERS if _get_key(p)]
     if primary in configured:
         return [primary] + [p for p in configured if p != primary]
     return configured
@@ -172,14 +177,14 @@ def not_configured_error(provider: str) -> LLMError | None:
             kind="not_configured", provider="fallback",
             title="AI 분석기 비활성화",
             detail="AI_PROVIDER 가 'fallback' 으로 설정되어 LLM 호출을 건너뜁니다.",
-            suggestion="LLM 분석을 쓰려면 backend/.env 에서 AI_PROVIDER 를 mistral/anthropic/openai/huggingface 중 하나로 바꾸고 해당 키를 채우세요.",
+            suggestion="LLM 분석을 쓰려면 backend/.env 에서 AI_PROVIDER 를 openai 또는 anthropic 으로 바꾸고 해당 키를 채우세요.",
         )
     if provider not in _DEFAULT_MODELS:
         return LLMError(
             kind="not_configured", provider=provider,
             title="알 수 없는 프로바이더",
             detail=f"AI_PROVIDER={provider} 는 지원되지 않는 값입니다.",
-            suggestion="mistral / anthropic / openai / huggingface / fallback 중 하나로 설정하세요.",
+            suggestion="openai / anthropic / fallback 중 하나로 설정하세요.",
         )
     if not _get_key(provider):
         log.warning("AI_PROVIDER=%s 인데 해당 키가 비어있음 → fallback", provider)
@@ -197,6 +202,9 @@ def not_configured_error(provider: str) -> LLMError | None:
             suggestion=f"backend/.env 의 AI_MODEL 에 {provider} 가 지원하는 모델명을 직접 지정하세요.",
         )
     return None
+
+
+_CREDIT_HINT = re.compile(r"(?i)insufficient_quota|credit balance|billing|exceeded your current quota|payment required")
 
 
 class EmptyResponseError(Exception):
@@ -235,7 +243,8 @@ def _body_of(exc: BaseException) -> str | None:
 def error_from_exception(exc: BaseException, provider: str, model: str | None = None) -> LLMError:
     """LangChain 제공사 SDK 예외 → 기존 LLMError (kind/title/detail/suggestion).
 
-    openai / anthropic SDK 는 status_code 속성, mistral 은 httpx.HTTPStatusError 를 던짐.
+    openai / anthropic SDK 는 status_code 속성을 가진 예외를 던짐.
+    크레딧 부족(OpenAI 429 insufficient_quota · Anthropic 400 "credit balance is too low")은 no_credit 으로 따로 나눔.
     """
     if isinstance(exc, EmptyResponseError):
         return empty_response_error(provider, model)
@@ -243,6 +252,15 @@ def error_from_exception(exc: BaseException, provider: str, model: str | None = 
     name = type(exc).__name__
     if status is not None:
         body = _body_of(exc)
+        if _CREDIT_HINT.search(f"{body or ''} {exc}"):
+            log.warning("LLM 크레딧 부족 (provider=%s, HTTP %s)", provider, status)
+            return LLMError(
+                kind="no_credit", provider=provider, status=status,
+                title="크레딧(잔액) 부족",
+                detail=f"{provider} 계정의 크레딧·결제 한도가 부족해 호출이 거절됐습니다 (HTTP {status}).",
+                suggestion=f"{provider} 콘솔에서 결제·크레딧을 확인하거나, 관리자 화면 「AI 모델 설정」에서 다른 회사 모델을 1순위로 고르세요.",
+                body_excerpt=body,
+            )
         log.warning("LLM HTTP %s (provider=%s): %s", status, provider, body)
         kind, title, detail, suggestion = _classify_http_error(provider, status)
         return LLMError(

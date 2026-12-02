@@ -1,7 +1,7 @@
 """그래프 노드 — 앞단 가드 · 안내 에이전트 · 기능 에이전트 4개 · 되묻기 · 마무리.
 
-기능 에이전트는 "정해진 도구 호출 → LLM 1회" 노드입니다 (ReAct 루프 아님: 제공사 체인에
-tool-calling 을 못 하는 HF 가 있고, 작은 모델의 도구 선택이 불안정하기 때문). 도구는 agents.yaml 에
+기능 에이전트는 "정해진 도구 호출 → LLM 1회" 노드입니다 (ReAct 루프 아님: 관리자가 고르는 모델마다
+도구 호출 품질이 다르고, 작은 모델의 도구 선택이 불안정하기 때문). 도구는 agents.yaml 에
 적힌 것만 쓸 수 있고, 도구·LLM 호출 수는 max_steps 를 넘지 못합니다.
 
 응답 문구·판정은 전환 전 RagService 의 _handle_stats / _handle_config / _handle_case_lookup 과 같습니다.
@@ -13,6 +13,7 @@ import asyncio
 import uuid
 from typing import Any
 
+from app.agents import model_settings
 from app.agents.config import agent_tools, max_steps
 from app.agents.llm import ainvoke_llm
 from app.agents.retriever import NO_MATCH_THRESHOLD, analysis_note
@@ -68,10 +69,28 @@ async def call_tool_soft(state: AgentState, parent: StepRecord, budget: StepBudg
         return f"(조회 실패: {type(e).__name__})", {}
 
 
+def budget_exceeded_error() -> LLMError:
+    return LLMError(
+        kind="budget_exceeded", provider="budget",
+        title="오늘 데모 AI 사용 한도를 다 썼어요",
+        detail="공개 데모 계정의 오늘 AI 비용이 하루 상한에 닿아 LLM 을 부르지 않았습니다. 아래는 AI 없이 만든 결과입니다.",
+        suggestion="내일 다시 시도해 주세요. (관리자: .env AI_DAILY_BUDGET_USD)",
+    )
+
+
 async def call_llm(state: AgentState, parent: StepRecord, budget: StepBudget, prompt: str, system: str):
+    """에이전트의 LLM 호출. 사용자가 고른 모델이 있으면 그 모델 하나만, 없으면 관리자 1·2순위 → 기본 순서.
+    공개 데모 계정은 하루 비용 상한을 넘으면 부르지 않음."""
     budget.spend("llm")
+    if state.get("user_kind") == "demo" and await model_settings.demo_budget_exceeded():
+        state["tracer"].start("guard", "demo_daily_budget", agent_id=budget.agent_id, parent=parent).finish(
+            output="데모 하루 상한 도달 → LLM 안 부름")
+        return budget_exceeded_error(), []
     tracker = LLMCallTracker(state["tracer"], agent_id=budget.agent_id, parent=parent)
-    return await ainvoke_llm(budget.agent_id, prompt, system=system, tracker=tracker)
+    choice = state.get("model_choice")
+    return await ainvoke_llm(budget.agent_id, prompt, system=system, tracker=tracker,
+                             candidates=[choice] if choice is not None else None,
+                             user_kind=state.get("user_kind"))
 
 
 def _db():
@@ -111,26 +130,32 @@ async def guard_node(state: AgentState) -> dict:
     provider, model = current_provider(), current_model()
     # 캐시 키는 전환 전처럼 "규칙으로 정한 intent" 로 만듦 → 자주 묻는 질문 묶음·캐시가 그대로 유지됨
     qhash = ai_cache.question_hash(question, provider=provider, model=model, top_k=state["top_k"], intent=rule)
-    base = {"rule_intent": rule, "intent": rule, "qhash": qhash, "provider": provider, "model": model}
+    # 답변 캐시 키 = 질문 해시 + 모델 꼬리표 (관리자 순서·사용자가 고른 모델이 바뀌면 다른 캐시)
+    cache_key = f"{qhash}:{model_settings.cache_tag(state.get('model_choice'), state.get('user_kind'))}"
+    base = {"rule_intent": rule, "intent": rule, "qhash": qhash, "cache_key": cache_key,
+            "provider": provider, "model": model}
 
     # 0.5) 같은 질문의 최근 24h 환경 결함 실패 → 저장된 안내 재사용
+    #      (사용자가 모델을 직접 골라 다시 물을 때는 건너뜀 — "다른 모델로 다시 물어보기")
     step = tr.start("guard", "repeat_failure_guard", input=f"qhash={qhash[:12]}")
+    if state.get("model_choice") is not None:
+        step.finish(output="건너뜀: 사용자가 모델을 고름")
+    else:
+        def _find():
+            with _db() as db:
+                found = find_recent_failure(db, qhash)
+                return (found.outcome, found.asked_at) if found else None
 
-    def _find():
-        with _db() as db:
-            prev = find_recent_failure(db, qhash)
-            return (prev.outcome, prev.asked_at) if prev else None
-
-    prev = await asyncio.to_thread(_find)
-    if prev is not None:
-        step.finish(output=f"재사용: 이전 실패 {prev[0]}")
-        return {**base, "guard": "repeat_failure", "response": replay_failure(*prev), "route": "guard",
-                "intent": "general", "hit_cache": False}
-    step.finish(output="통과")
+        prev = await asyncio.to_thread(_find)
+        if prev is not None:
+            step.finish(output=f"재사용: 이전 실패 {prev[0]}")
+            return {**base, "guard": "repeat_failure", "response": replay_failure(*prev), "route": "guard",
+                    "intent": "general", "hit_cache": False}
+        step.finish(output="통과")
 
     # 1) 캐시 조회
     step = tr.start("guard", "answer_cache", input=f"qhash={qhash[:12]}")
-    cached = await ai_cache.get_cached(qhash)
+    cached = await ai_cache.get_cached(cache_key)
     if cached is not None:
         cached["cached"] = True
         cached.setdefault("analysis_note", None)
@@ -171,7 +196,9 @@ def _agent_step(state: AgentState, agent_id: str) -> tuple[StepRecord, StepBudge
 
 
 def _llm_failed(llm_res: LLMError, answer: str, attempts: list, **kw) -> dict:
-    return make_response(mode="fallback", provider="fallback", model=None, answer=answer, outcome="llm_failed",
+    # 데모 하루 상한은 "환경 결함 실패"가 아님 → 24시간 실패 재사용 대상(llm_failed)에서 빼려고 outcome 을 나눔
+    outcome = "budget_exceeded" if llm_res.kind == "budget_exceeded" else "llm_failed"
+    return make_response(mode="fallback", provider="fallback", model=None, answer=answer, outcome=outcome,
                          llm_error=llm_res.to_dict(), llm_attempts=attempts, **kw)
 
 
@@ -467,7 +494,7 @@ _STATUS_BY_OUTCOME = {
     "llm_failed": "error",
     "no_match": "handoff", "no_history": "handoff", "scikit_missing": "handoff",
     "no_evidence": "handoff", "need_target": "handoff",
-    "empty_question": "refused",
+    "empty_question": "refused", "budget_exceeded": "refused",
 }
 
 
@@ -483,7 +510,13 @@ async def finalize_node(state: AgentState) -> dict:
     step = tr.start("finalize", "finalize", input=f"route={state.get('route')}")
 
     if state.get("cacheable"):
-        await ai_cache.set_cached(state["qhash"], res)
+        await ai_cache.set_cached(state.get("cache_key") or state["qhash"], res)
+    # 모든 모델이 실패했으면 사용자가 고를 수 있는 다른 모델을 같이 돌려줌 ("다른 모델로 다시 물어보기")
+    if res.get("outcome") == "llm_failed":
+        tried = [model_settings.ModelRef(a["provider"], a["model"]) for a in res.get("llm_attempts") or []
+                 if a.get("model") and a.get("provider") in model_settings.providers()]
+        res["retry_models"] = [model_settings.user_model_view(m)
+                               for m in model_settings.usable_user_models(state.get("user_kind"), exclude=tried)]
 
     res["route"] = state.get("route")
     step.finish(output=f"{run_status(res)} / {res.get('outcome')}")

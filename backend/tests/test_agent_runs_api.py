@@ -63,7 +63,8 @@ def test_operator_is_blocked(client_as):
 def test_list_detail_usage(client_as, role):
     c = client_as(role)
     runs = c.get("/api/agent-runs").json()
-    assert runs[0]["route"] == "stats_agent" and runs[0]["llm_calls"] == 1 and runs[0]["unpriced_llm_calls"] == 1
+    # gpt-4o-mini 는 단가표에 있으므로 "단가 없음" 호출은 0
+    assert runs[0]["route"] == "stats_agent" and runs[0]["llm_calls"] == 1 and runs[0]["unpriced_llm_calls"] == 0
 
     d = c.get(f"/api/agent-runs/{c.run_id}").json()
     assert d["path"] == ["__start__", "router", "stats_agent", "__end__"]
@@ -71,7 +72,7 @@ def test_list_detail_usage(client_as, role):
 
     u = c.get("/api/agent-runs/usage", params={"period": "today"}).json()
     row = u["rows"][0]
-    assert (row["agent_id"], row["model"], row["input_tokens"], row["unpriced_calls"]) == ("stats_agent", "gpt-4o-mini", 100, 1)
+    assert (row["agent_id"], row["model"], row["input_tokens"], row["unpriced_calls"]) == ("stats_agent", "gpt-4o-mini", 100, 0)
     assert row["cost_krw"] is None  # 환율이 없으면 원화는 비움
     # 환율이 없어도 단가표(gpt-4o-mini 0.15/0.60)로 달러 비용은 보여 줌
     usd = (100 * 0.15 + 20 * 0.60) / 1_000_000

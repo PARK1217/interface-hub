@@ -3,7 +3,7 @@
 - Tracer: 요청 1건의 기록. 단계는 메모리에 모았다가 요청이 끝날 때 한 트랜잭션으로 저장합니다
   (DB 쓰기는 asyncio.to_thread + 전용 SessionLocal — 이벤트 루프를 막지 않음, 요청당 DB 왕복 최소화).
 - LLMCallTracker: LangChain 콜백. on_llm_end 의 usage_metadata(응답 값 그대로)로 토큰을 적고
-  config/llm_prices.yaml 단가 × USD_KRW_RATE 로 비용(원)을 계산합니다. 단가·환율이 없으면 NULL.
+  config/llm_prices.yaml 단가 × 환율(한국은행 ECOS 저장값 → USD_KRW_RATE)로 비용(원)을 계산합니다. 단가·환율이 없으면 NULL.
 - redact(): 요약을 200자로 자르고 이메일·전화번호·키·토큰을 가립니다. 원문 전체는 저장하지 않습니다.
 """
 
@@ -84,6 +84,22 @@ def _price_table() -> dict[tuple[str, str], tuple[float | None, float | None]]:
     return out
 
 
+@lru_cache
+def model_catalog() -> list[dict[str, Any]]:
+    """단가표의 채팅 모델 목록 (관리자 화면 고르기 · 사용자 화면 쉬운 이름 · 데모 허용 여부)."""
+    try:
+        with resolve_path(get_settings().llm_price_path).open(encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+    except OSError:
+        return []
+    return [
+        {"provider": m["provider"], "model": m["model"], "label": m.get("label") or m["model"],
+         "demo": bool(m.get("demo")), "input_per_1m_usd": m.get("input_per_1m_usd"),
+         "output_per_1m_usd": m.get("output_per_1m_usd")}
+        for m in data.get("models") or [] if m.get("provider") and m.get("model")
+    ]
+
+
 def price_for(provider: str | None, model: str | None) -> tuple[float | None, float | None]:
     if not provider or not model:
         return None, None
@@ -120,8 +136,11 @@ def cost_usd(model: str | None, input_tokens: int | None, output_tokens: int | N
 
 def cost_krw(provider: str | None, model: str | None,
              input_tokens: int | None, output_tokens: int | None) -> Decimal | None:
-    """토큰 × 단가(100만 토큰당 USD) × 환율. 하나라도 모르면 None (지어내지 않음)."""
-    rate = get_settings().usd_krw_rate
+    """토큰 × 단가(100만 토큰당 USD) × 환율(ECOS 저장값 → USD_KRW_RATE). 하나라도 모르면 None (지어내지 않음)."""
+    from app.services import fx
+
+    saved = fx.saved_rate()
+    rate = saved["rate"] if saved else get_settings().usd_krw_rate
     inp, outp = price_for(provider, model)
     if rate is None or inp is None or outp is None or input_tokens is None or output_tokens is None:
         return None
@@ -162,11 +181,14 @@ class StepRecord:
 class Tracer:
     """요청 1건의 실행 기록."""
 
-    def __init__(self, *, entry: str, user_id: int | None, request: str, enabled: bool | None = None) -> None:
+    def __init__(self, *, entry: str, user_id: int | None, request: str, enabled: bool | None = None,
+                 user_kind: str | None = None, chosen_model: str | None = None) -> None:
         self.enabled = get_settings().agent_trace_enabled if enabled is None else enabled
         self.run_id = uuid.uuid4()
         self.entry = entry
         self.user_ref = user_ref(user_id)
+        self.user_kind = user_kind
+        self.chosen_model = chosen_model
         self.request_summary = redact(request)
         self.steps: list[StepRecord] = []
         self.persisted = False  # agent_runs 행이 실제로 저장됐는지 (ai_query_logs.run_id 연결 판단)
@@ -205,7 +227,8 @@ class Tracer:
                 try:
                     db.add(AgentRun(
                         run_id=self.run_id, started_at=self._started_at, finished_at=now_kst(), entry=self.entry,
-                        user_ref=self.user_ref, request_summary=self.request_summary, route=route, status=status,
+                        user_ref=self.user_ref, user_kind=self.user_kind, chosen_model=self.chosen_model,
+                        request_summary=self.request_summary, route=route, status=status,
                         outcome=outcome, error=redact(error, 500), total_input_tokens=tin, total_output_tokens=tout,
                         total_cost_krw=cost,
                     ))
@@ -235,6 +258,7 @@ class LLMCall:
     provider: str | None
     model: str | None             # 응답이 알려 준 모델 (예: gpt-4o-mini-2024-07-18)
     requested_model: str | None = None   # 설정에서 요청한 모델 (예: gpt-4o-mini) — 단가 조회·응답 표시용
+    idx: int = 0                          # 후보 번호 (같은 회사 모델 두 개를 구분)
     ok: bool = False
     text: str = ""
     error: BaseException | None = None
@@ -255,8 +279,9 @@ class LLMCallTracker(BaseCallbackHandler):
         self.calls: list[LLMCall] = []
         self._open: dict[uuid.UUID, tuple[LLMCall, StepRecord | None]] = {}
 
-    def result_for(self, provider: str) -> LLMCall | None:
-        found = [c for c in self.calls if c.provider == provider]
+    def result_for(self, idx: int) -> LLMCall | None:
+        """후보 번호(llm._tagged 의 agent_candidate)별 마지막 호출 결과."""
+        found = [c for c in self.calls if c.idx == idx]
         return found[-1] if found else None
 
     def on_chat_model_start(self, serialized: dict[str, Any], messages: list[list[Any]], *, run_id: uuid.UUID,
@@ -264,7 +289,7 @@ class LLMCallTracker(BaseCallbackHandler):
         md = metadata or {}
         provider = md.get("agent_provider") or md.get("ls_provider")
         model = md.get("agent_model") or md.get("ls_model_name")
-        call = LLMCall(provider=provider, model=model, requested_model=model)
+        call = LLMCall(provider=provider, model=model, requested_model=model, idx=md.get("agent_candidate", 0))
         self.calls.append(call)
         step = None
         if self.tracer is not None:

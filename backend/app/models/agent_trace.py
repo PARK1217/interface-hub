@@ -26,6 +26,10 @@ class AgentRun(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     entry: Mapped[str] = mapped_column(String(20), nullable=False)          # chat | incident
     user_ref: Mapped[str | None] = mapped_column(String(40), default=None)  # 가린 값 (u_xxxxxxxx)
+    # 사용자 구분 (비용 합계용): admin | member | demo — 공개 데모 계정은 demo (AI_DEMO_USERNAMES)
+    user_kind: Mapped[str | None] = mapped_column(String(10), default=None, index=True)
+    # 사용자가 질문 화면에서 고른 모델 ("openai:gpt-6-luna"). 고르지 않으면 NULL = 관리자 1순위
+    chosen_model: Mapped[str | None] = mapped_column(String(120), default=None)
     request_summary: Mapped[str | None] = mapped_column(Text, default=None)
     route: Mapped[str | None] = mapped_column(String(40), default=None, index=True)
     # running | ok | handoff | refused | error

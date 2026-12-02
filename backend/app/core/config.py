@@ -26,35 +26,28 @@ class Settings(BaseSettings):
     alert_email_from: str = "alert@noahub.local"
     alert_email_to: str | None = None
 
-    # AI 프로바이더 (Phase 3) — 멀티 지원
-    # AI_PROVIDER 로 선택: 'fallback' | 'mistral' | 'anthropic' | 'huggingface' | 'openai'
-    # 'fallback' 또는 해당 프로바이더 키가 없으면 TF-IDF fallback 모드.
+    # AI 제공사 — OpenAI · Anthropic 두 곳만 (2026-12 정리: Mistral·HuggingFace·임베딩 설정 삭제)
+    # AI_PROVIDER='fallback' 이면 LLM 을 부르지 않고 TF-IDF 검색·통계 표만 (키가 있어도).
+    # 쓸 모델의 1·2순위는 관리자 화면 「AI 모델 설정」(app_settings) 이 우선이고, 아래 값은 그 설정이 없을 때의 기본값.
     ai_provider: str = "fallback"
-    ai_model: str | None = None  # 비우면 프로바이더별 기본 모델 사용
+    ai_model: str | None = None  # 비우면 제공사별 기본 모델 (openai gpt-6-luna / anthropic claude-haiku-5-5)
     ai_max_tokens: int = 2000
 
-    # 프로바이더별 API 키
+    # 제공사별 API 키 (값은 화면·로그·응답 어디에도 내보내지 않음 — 있음/없음만)
     openai_api_key: str | None = None
     anthropic_api_key: str | None = None
-    mistral_api_key: str | None = None
-    huggingface_api_key: str | None = None
-
-    # 임베딩 (LangChain+FAISS RAG 사용 시 — 현재는 TF-IDF 기본)
-    embedding_model: str = "text-embedding-3-small"
-    llm_model: str = "gpt-4o-mini"  # legacy — ai_model 우선
 
     # AI 응답 Redis 캐싱 TTL (초). 0 으로 두면 캐시 비활성.
     ai_cache_ttl_seconds: int = 3600  # 1시간
 
-    # LLM 프로바이더 fallback 체인 (쉼표 구분).
-    # 예: "mistral,openai,anthropic" → 첫 번째 실패하면 두 번째, 그 다음 세 번째로.
-    # 빈 값이면 ai_provider + 키가 설정된 나머지 프로바이더 순으로 자동 구성.
+    # 기본 제공사 순서 (쉼표 구분, 관리자 설정이 없을 때). 예: "openai,anthropic".
+    # 빈 값이면 ai_provider 를 앞에 두고 키가 있는 나머지를 openai → anthropic 순으로.
     ai_fallback_chain: str = ""
 
     # --- 에이전트 (LangGraph + LangChain) -------------------------------------
     # 제공사 순서는 위의 AI_PROVIDER / AI_FALLBACK_CHAIN 을 그대로 씀.
     agent_config_path: str = "config/agents.yaml"
-    # 수준별 모델 — "제공사:모델" 을 쉼표로 이은 목록 (예: "mistral:mistral-small-latest,openai:gpt-4o-mini").
+    # 수준별 기본 모델 — "제공사:모델" 을 쉼표로 이은 목록 (예: "openai:gpt-6-luna,anthropic:claude-haiku-5-5").
     # 제공사 없이 이름만 쓰면 모든 제공사에 같은 이름. 비우면 AI_MODEL → 제공사 기본 모델 (전환 전과 같음).
     agent_model_fast: str = ""
     agent_model_balanced: str = ""
@@ -67,9 +60,20 @@ class Settings(BaseSettings):
     router_llm_timeout_seconds: float = 8.0
     agent_trace_enabled: bool = True
     llm_price_path: str = "config/llm_prices.yaml"
-    usd_krw_rate: float | None = None  # 비우면 비용(원) 은 NULL ("단가 확인 필요")
+    usd_krw_rate: float | None = None  # 환율 고정값 — 한국은행 ECOS 조회가 실패하고 저장값도 없을 때만 씀
 
-    @field_validator("usd_krw_rate", mode="before")
+    # 환율: 한국은행 ECOS (통계 731Y001 · 원/미국달러 매매기준율). 하루 한 번 받아 fx_rates 에 저장.
+    # 키 값은 출력하지 않음. 비우면 저장값 → USD_KRW_RATE → 달러 표시 순서.
+    ecos_api_key: str | None = None
+
+    # 공개 데모 — 로그인 화면에 비밀번호가 공개된 계정 (쉼표 구분). 이 계정들의 AI 사용은 "데모"로 묶여
+    # 싼 모델만 쓰고, 하루 비용 합이 AI_DAILY_BUDGET_USD 를 넘으면 LLM 을 부르지 않음.
+    ai_demo_usernames: str = "admin,operator,viewer"
+    ai_daily_budget_usd: float | None = 1.0
+    # AI 모델 설정을 바꿀 수 있는 계정 (쉼표 구분, ADMIN 역할 + 데모 계정이 아닐 것). 비우면 아무도 못 바꿈(보기만).
+    ai_settings_admins: str = ""
+
+    @field_validator("usd_krw_rate", "ai_daily_budget_usd", mode="before")
     @classmethod
     def _blank_rate_is_none(cls, v):
         # .env.example 을 그대로 복사하면 "USD_KRW_RATE=" (빈 문자열) → None 으로

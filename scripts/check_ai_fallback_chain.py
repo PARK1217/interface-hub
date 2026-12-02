@@ -63,22 +63,20 @@ import app.services.ai.llm as L
 get_settings.cache_clear()
 fake = lambda: Settings(
     ai_provider='openai',
-    mistral_api_key='x',
+    anthropic_api_key='x',
     openai_api_key='y',
-    ai_fallback_chain='mistral,openai,anthropic',
+    ai_fallback_chain='anthropic,mistral,openai',
 )
 cfg.get_settings = fake
 L.get_settings = fake
 from app.services.ai.llm import resolve_chain
 print('CHAIN=', resolve_chain())
 """)
-        assert "'mistral'" in out and "'openai'" in out and "'anthropic'" in out
-        # 명시 순서 그대로
-        idx_m = out.index("'mistral'")
-        idx_o = out.index("'openai'")
-        idx_a = out.index("'anthropic'")
-        assert idx_m < idx_o < idx_a, f"env 순서 미반영: {out}"
-    step("AI_FALLBACK_CHAIN env — 명시 순서 그대로", chain_from_env)
+        assert "'openai'" in out and "'anthropic'" in out
+        # 지원하지 않는 옛 제공사(mistral)는 빠지고, 나머지는 명시 순서 그대로
+        assert "'mistral'" not in out, f"옛 제공사가 남음: {out}"
+        assert out.index("'anthropic'") < out.index("'openai'"), f"env 순서 미반영: {out}"
+    step("AI_FALLBACK_CHAIN env — 명시 순서 그대로 (옛 제공사 제외)", chain_from_env)
 
     def fallback_first_fail_second_succeed():
         """첫 프로바이더 401 → 두 번째는 httpx 호출 시 monkey-patch 성공 응답."""
@@ -91,25 +89,25 @@ from app.services.ai.llm import LLMError, LLMResponse
 
 get_settings.cache_clear()
 fake = lambda: Settings(
-    ai_provider='mistral',
-    mistral_api_key='bad-key',
+    ai_provider='anthropic',
+    anthropic_api_key='bad-key',
     openai_api_key='good-key',
-    ai_fallback_chain='mistral,openai',
+    ai_fallback_chain='anthropic,openai',
 )
 cfg.get_settings = fake
 L.get_settings = fake
 
 # openai 프로바이더 호출을 가짜 성공으로 monkey-patch
 # (에이전트 전환 후: 제공사별 LangChain 채팅 모델을 만드는 app.agents.llm.build_chat_model 을 바꿔 끼움.
-#  mistral 은 진짜 ChatMistralAI 로 잘못된 키 → 401)
+#  anthropic 은 진짜 ChatAnthropic 으로 잘못된 키 → 401)
 import app.agents.llm as A
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 _real_build = A.build_chat_model
-def fake_build(provider, model):
+def fake_build(provider, model, **kw):
     if provider == 'openai':
         return GenericFakeChatModel(messages=iter([AIMessage(content='가짜 OpenAI 응답 OK')]))
-    return _real_build(provider, model)
+    return _real_build(provider, model, **kw)
 A.build_chat_model = fake_build
 
 # RagService._call_llm 을 테스트하려면 db 세션 필요하지만 단순 체인만 검증하자
@@ -132,8 +130,8 @@ async def call_chain():
 asyncio.run(call_chain())
 """)
         assert "CHAIN=" in out, out
-        # mistral bad-key → 401 실패
-        assert "FAIL provider=mistral" in out, f"mistral 실패 누락: {out}"
+        # anthropic bad-key → 401 실패
+        assert "FAIL provider=anthropic" in out, f"anthropic 실패 누락: {out}"
         # openai monkey-patch → 성공
         assert "OK provider=openai" in out, f"openai 성공 기록 누락: {out}"
         assert "ATTEMPTS_BEFORE_OK=1" in out, f"이전 실패 1건 기록 안 됨: {out}"

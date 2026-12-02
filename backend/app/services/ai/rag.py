@@ -206,30 +206,40 @@ class RagService:
         # 요청 세션은 인증에만 쓰고, 그래프 안의 DB 작업은 작업마다 새 세션을 씀 (async 안 sync 세션 정리)
         self.db = db
 
-    async def ask(self, question: str, top_k: int = 3, *, actor: User | None = None) -> dict:
+    async def ask(self, question: str, top_k: int = 3, *, actor: User | None = None, model_choice=None) -> dict:
+        from app.agents import model_settings
         from app.agents.graph import run_ask
 
         return await run_ask(
             question, top_k=top_k,
             actor_user_id=actor.id if actor else None,
             actor_username=actor.username if actor else None,
+            user_kind=model_settings.user_kind(actor),
+            model_choice=model_choice,
         )
 
-    async def analyze_incident(self, incident_id: int, *, actor: User | None = None) -> dict:
+    async def analyze_incident(self, incident_id: int, *, actor: User | None = None, model_choice=None) -> dict:
+        from app.agents import model_settings
         from app.agents.graph import run_rca
 
         return await run_rca(
             incident_id,
             actor_user_id=actor.id if actor else None,
             actor_username=actor.username if actor else None,
+            user_kind=model_settings.user_kind(actor),
+            model_choice=model_choice,
         )
 
 
 def llm_status() -> dict:
+    """화면 머리 칩용 — 지금 「일반 답변」 1순위 모델 (관리자 설정 → 기본 순서)."""
+    from app.agents.model_settings import candidate_models
+
+    first = next(iter(candidate_models("balanced")), None) if is_configured() else None
     return {
-        "configured": is_configured(),
-        "provider": current_provider(),
-        "model": current_model(),
+        "configured": is_configured() and first is not None,
+        "provider": first.provider if first else current_provider(),
+        "model": first.model if first else current_model(),
     }
 
 

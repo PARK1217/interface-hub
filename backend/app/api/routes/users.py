@@ -51,6 +51,15 @@ def _gen_temp_password(length: int = 14) -> str:
     return "".join(chars)
 
 
+def _guard_protected(actor: User, target_username: str) -> None:
+    """AI 설정 관리자 계정(AI_SETTINGS_ADMINS)은 공개 데모 계정이 만들거나 바꿀 수 없음.
+    (데모 관리자가 그 계정의 비밀번호를 초기화해 AI 모델 설정을 바꾸는 우회를 막음)"""
+    from app.agents.model_settings import is_demo_user, is_protected_username
+
+    if is_demo_user(actor) and is_protected_username(target_username):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "공개 데모 계정은 이 계정을 만들거나 바꿀 수 없습니다.")
+
+
 @router.get("", response_model=list[UserOut])
 def list_users(
     db: Session = Depends(get_db),
@@ -69,6 +78,7 @@ def create_user(
     db: Session = Depends(get_db),
     actor: User = Depends(require_role([UserRole.ADMIN])),
 ) -> UserOut:
+    _guard_protected(actor, payload.username)
     try:
         validate_password(payload.password, username=payload.username)
     except PasswordPolicyError as e:
@@ -110,6 +120,7 @@ def update_user(
     obj = db.get(User, user_id)
     if not obj:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "user not found")
+    _guard_protected(actor, obj.username)
     data = payload.model_dump(exclude_unset=True)
     before = {k: getattr(obj, k) for k in data}
     # role 변경은 감사 critical → 자기 자신의 role 변경 금지 (lockout 방지)
@@ -139,6 +150,7 @@ def disable_user(
     obj = db.get(User, user_id)
     if not obj:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "user not found")
+    _guard_protected(actor, obj.username)
     if obj.id == actor.id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "자기 자신의 계정은 비활성화할 수 없습니다.")
     if obj.disabled_at is None:
@@ -164,6 +176,7 @@ def enable_user(
     obj = db.get(User, user_id)
     if not obj:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "user not found")
+    _guard_protected(actor, obj.username)
     if obj.disabled_at is not None:
         obj.disabled_at = None
         db.commit()
@@ -191,6 +204,7 @@ def force_logout_user(
     obj = db.get(User, user_id)
     if not obj:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "user not found")
+    _guard_protected(actor, obj.username)
     obj.session_version = (obj.session_version or 1) + 1
     db.commit()
     db.refresh(obj)
@@ -217,6 +231,7 @@ def unlock_user(
     obj = db.get(User, user_id)
     if not obj:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "user not found")
+    _guard_protected(actor, obj.username)
     was_locked = bool(obj.locked_until) or (obj.failed_login_count or 0) > 0
     obj.failed_login_count = 0
     obj.locked_until = None
@@ -247,6 +262,7 @@ def reset_password(
     obj = db.get(User, user_id)
     if not obj:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "user not found")
+    _guard_protected(actor, obj.username)
     temp = _gen_temp_password(14)
     obj.password_hash = hash_password(temp)
     obj.must_change_password = True

@@ -54,6 +54,7 @@ def init_db() -> None:
 # (Jenkins 헬스체크는 /docs 만 보므로 경고 로그만으로는 배포 뒤 장애를 못 잡음)
 REQUIRED_COLUMNS: dict[str, tuple[str, ...]] = {
     "ai_query_logs": ("run_id",),
+    "agent_runs": ("user_kind", "chosen_model"),
 }
 
 
@@ -148,6 +149,10 @@ _DEMO_MIGRATIONS: list[str] = [
     # 에이전트 실행 기록 연결 (agent_runs 는 create_all 이 먼저 만듦)
     "ALTER TABLE ai_query_logs ADD COLUMN IF NOT EXISTS run_id UUID REFERENCES agent_runs(run_id) ON DELETE SET NULL",
     "CREATE INDEX IF NOT EXISTS ix_ai_query_logs_run_id ON ai_query_logs(run_id)",
+    # AI 모델 선택 (2026-12): 실행 기록에 사용자 구분·사용자가 고른 모델
+    "ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS user_kind VARCHAR(10)",
+    "ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS chosen_model VARCHAR(120)",
+    "CREATE INDEX IF NOT EXISTS ix_agent_runs_user_kind ON agent_runs(user_kind)",
 ]
 
 

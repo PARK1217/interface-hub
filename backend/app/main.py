@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api.routes import (
     agent_runs,
     ai,
+    ai_models,
     alert_rules,
     audit_logs,
     auth,
@@ -38,6 +39,12 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
     log.info("noahub starting up — env=%s", settings.app_env)
     init_db()
     start_scheduler()
+    # AI 모델 설정(관리자 1·2순위 · 사용자 모델) 읽기 + 환율 첫 조회 (실패해도 기동은 계속)
+    from app.agents import model_settings
+    from app.services import fx
+
+    await model_settings.refresh(force=True)
+    fx_task = asyncio.create_task(fx.refresh_rate())
     demo_task: asyncio.Task | None = None
     if settings.demo_traffic_enabled:
         from app.services.demo_traffic import run_forever
@@ -49,6 +56,7 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
     finally:
         if demo_task:
             demo_task.cancel()
+        fx_task.cancel()
         stop_scheduler()
         log.info("noahub shut down")
 
@@ -80,6 +88,7 @@ app.include_router(audit_logs.router, prefix="/api")
 app.include_router(alert_rules.router, prefix="/api")
 app.include_router(ai.router, prefix="/api")
 app.include_router(agent_runs.router, prefix="/api")
+app.include_router(ai_models.router, prefix="/api")
 app.include_router(monitoring.router)  # /ws/...
 
 # 문서 (개발/기획) 정적 서빙 — 로그인 페이지에서 링크로 노출.

@@ -96,6 +96,15 @@ async def _run_secret_expiry_check() -> None:
         log.exception("secret expiry check failed")
 
 
+async def _run_fx_refresh() -> None:
+    from app.services import fx
+
+    try:
+        await fx.refresh_rate()
+    except Exception:  # noqa: BLE001
+        log.exception("fx refresh failed")
+
+
 def start_scheduler() -> None:
     sched = get_scheduler()
     if not sched.running:
@@ -106,6 +115,15 @@ def start_scheduler() -> None:
         _run_secret_expiry_check,
         trigger=CronTrigger.from_crontab("0 9 * * *", timezone=KST),
         id="secret-expiry-daily",
+        replace_existing=True,
+        coalesce=True,
+        max_instances=1,
+    )
+    # 환율 (한국은행 ECOS) — 하루 두 번. 기준일은 ECOS 가 정함 (주말·공휴일은 직전 영업일 값)
+    sched.add_job(
+        _run_fx_refresh,
+        trigger=CronTrigger.from_crontab("30 9,17 * * *", timezone=KST),
+        id="fx-refresh",
         replace_existing=True,
         coalesce=True,
         max_instances=1,
