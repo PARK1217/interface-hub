@@ -53,8 +53,11 @@ flowchart LR
 | 장애 사례 검색 | 해결된 과거 장애 Top-K 로 원인 가설·조치, `[#ID]` 인용 | `search_similar_cases` (TF-IDF `BaseRetriever`) | 유사도 < 0.05 면 LLM 없이 "찾지 못했습니다" | balanced |
 | 장애 원인 분석 (신규) | 장애·호출 로그·재시도·SLA·이상 점수·과거 사례로 원인 가설 1~3개와 점검 순서 제안 | `find_rca_target` `get_incident_detail` `get_recent_call_logs` `get_retry_stats` `get_sla_status` `get_anomaly_score` `search_similar_cases` | 근거 인용 답 / 대상 불명 → 되묻기 / 근거 없음 → LLM 없이 "근거 부족" | top |
 
-- 모델은 `.env` 의 `AGENT_MODEL_FAST/BALANCED/TOP`("제공사:모델" 목록)으로 정하고, 비우면 `AI_MODEL` → 제공사 기본 모델을 씁니다. 제공사 대체 순서는 기존 `AI_PROVIDER` / `AI_FALLBACK_CHAIN` (Mistral → Anthropic → OpenAI → HF, LangChain `.with_fallbacks`).
-- 기능 에이전트는 "정해진 도구 호출 → LLM 1회" 노드입니다. 제공사 체인에 tool-calling 을 못 하는 HF 가 있고 작은 모델의 도구 선택이 불안정해, 도구 선택을 LLM 에 맡기지 않았습니다. 도구·LLM 호출 수는 `max_steps` 로 제한합니다.
+- AI 제공사는 **OpenAI · Anthropic 두 곳**입니다 (2026-12 정리: Mistral·HuggingFace 삭제. 임베딩은 원래 쓰지 않음 — 검색은 로컬 TF-IDF).
+- 모델은 관리자 화면 **「AI 모델 설정」**(`/ai-models`)에서 작업 종류(빠른 응답 · 일반 답변 · 원인 분석)마다 1·2순위를 고릅니다. 고르면 시험 호출로 키·크레딧·모델 이름을 확인하고, 확인된 모델만 `app_settings` 에 저장돼 재시작 없이 바로 적용됩니다. 둘 다 실패하면 기본 순서(`.env` `AI_FALLBACK_CHAIN` · `AGENT_MODEL_*`, 기본 openai gpt-6-luna → anthropic claude-haiku-5-5)의 나머지가 대신합니다 (LangChain `.with_fallbacks`).
+- 사용자는 질문 화면에서 관리자가 허용한 모델만 고를 수 있습니다(「빠른 답 · gpt-6-luna」처럼 쉬운 이름 + 실제 이름). 답이 안 나오면 오류 대신 안내와 「다른 모델로 다시 물어보기」 버튼이 나옵니다.
+- 공개 데모 계정(`AI_DEMO_USERNAMES`)은 싼 모델만 쓰고, 데모 계정 전체의 하루 비용이 `AI_DAILY_BUDGET_USD`(기본 $1)를 넘으면 LLM 을 부르지 않습니다. 모델 설정 저장은 `AI_SETTINGS_ADMINS` 계정만 할 수 있습니다(공개 데모 관리자는 보기만).
+- 기능 에이전트는 "정해진 도구 호출 → LLM 1회" 노드입니다. 모델마다 도구 호출 품질이 다르고 작은 모델의 도구 선택이 불안정해, 도구 선택을 LLM 에 맡기지 않았습니다. 도구·LLM 호출 수는 `max_steps` 로 제한합니다.
 - LLM 이 없으면(키 없음) 통계·설정은 표를 그대로, 사례는 템플릿 답, 원인 분석은 근거 요약 + 점검 힌트로 답합니다.
 
 ### 에이전트가 하는 일 / 사람이 하는 일
@@ -73,8 +76,10 @@ flowchart LR
 > 위 화면은 LLM 키가 없는 검증 환경에서 **채팅 모델만 가짜(응답 usage 고정값)로 바꿔** 찍었습니다. 환율(`USD_KRW_RATE`)을 비워 두어 비용은 "단가 확인 필요"로 표시됩니다.
 
 - 기록 테이블: `agent_runs`, `agent_steps` (기존 `ai_query_logs` 는 그대로 두고 `ai_query_logs.run_id` 로 연결)
-- 토큰은 LLM 응답의 `usage_metadata` 그대로 기록 (HF 처럼 주지 않으면 "토큰 미제공", 어림하지 않음)
-- 비용(원) = 토큰 × 모델 단가(`backend/config/llm_prices.yaml`, 확인 날짜 2026-11-27) × 환율(`USD_KRW_RATE`). 단가나 환율을 모르면 NULL → "단가 확인 필요"
+- 토큰은 LLM 응답의 `usage_metadata` 그대로 기록 (주지 않으면 "토큰 미제공", 어림하지 않음)
+- 비용은 달러(토큰 × 모델 단가 `backend/config/llm_prices.yaml`)로 항상 보이고, 환율이 있으면 원화를 함께 씁니다. 단가표에 없는 모델은 "단가 없음"(0원으로 숨기지 않음)
+- 환율은 한국은행 ECOS(원/미국달러 매매기준율)를 하루 두 번 받아 저장하고 화면에 "환율 기준일"을 함께 표시합니다. 조회가 안 되면 마지막 저장값 → `USD_KRW_RATE` → 달러만 표시
+- 합계: 오늘 · 이번 달 · 7일 · 30일, 에이전트×모델 · 모델별 · 기능별 · 사용자 구분별(관리자/회원/데모), 데모 하루 상한 대비 오늘 사용액
 - 요약은 200자로 자르고 이메일·전화번호·키·토큰을 가려서 저장
 
 ## 전환 전후 비교
@@ -105,13 +110,17 @@ docker compose exec backend python eval/run_agent_eval.py --phase after
 
 | 환경 변수 | 설명 |
 |---|---|
-| `AI_PROVIDER` / `AI_FALLBACK_CHAIN` | 모델 제공사와 대체 순서 (기존 변수 그대로) |
-| `AGENT_MODEL_FAST` / `AGENT_MODEL_BALANCED` / `AGENT_MODEL_TOP` | 수준별 모델 ("제공사:모델" 목록, 비우면 `AI_MODEL`) |
+| `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` | AI 키 (화면·로그·응답에는 있음/없음만) |
+| `AI_PROVIDER` / `AI_FALLBACK_CHAIN` | `fallback` 이면 LLM 끔 / 관리자 설정이 없을 때의 기본 순서 (기본 `openai,anthropic`) |
+| `AGENT_MODEL_FAST` / `AGENT_MODEL_BALANCED` / `AGENT_MODEL_TOP` | 관리자 설정이 없을 때의 수준별 기본 모델 ("제공사:모델" 목록, 비우면 `AI_MODEL`) |
+| `AI_SETTINGS_ADMINS` | 「AI 모델 설정」을 저장할 수 있는 계정 (비우면 아무도 못 바꿈) |
+| `AI_DEMO_USERNAMES` / `AI_DAILY_BUDGET_USD` | 공개 데모 계정 / 데모 하루 비용 상한 (달러, 기본 1) |
+| `ECOS_API_KEY` | 한국은행 ECOS 환율 조회 키 |
 | `ROUTER_LLM_FALLBACK` | 1: 규칙이 애매하면 LLM 분류 / 0: 규칙만 (기본 0 = 전환 전과 같음) |
 | `ROUTER_LLM_TIMEOUT_SECONDS` | 라우터 LLM 분류 제한 시간 (기본 8초, 넘으면 규칙 결과) |
 | `AGENT_MAX_STEPS` / `AGENT_RECURSION_LIMIT` | 에이전트 단계 한도 / 그래프 전체 한도 |
 | `AGENT_TRACE_ENABLED` | 실행 기록 켜기 |
-| `USD_KRW_RATE` | 비용 계산 환율 (비우면 비용 NULL) |
+| `USD_KRW_RATE` | ECOS 가 안 될 때 쓰는 고정 환율 (비우면 달러로 표시) |
 
 ## 배포 직후 확인
 
