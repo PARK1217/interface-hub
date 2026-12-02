@@ -52,7 +52,8 @@ def model_name_for(provider: str, level: str | None) -> str | None:
     """수준별 모델 → 없으면 AI_MODEL → 제공사 기본 모델 (전환 전과 같은 순서)."""
     s = legacy.get_settings()
     spec = _parse_level_spec(getattr(s, f"agent_model_{level}", "") or "") if level else {}
-    return spec.get(provider) or spec.get("*") or s.ai_model or legacy._DEFAULT_MODELS.get(provider)
+    own_model = s.ai_model if provider == (s.ai_provider or "").lower() else None  # AI_MODEL 은 AI_PROVIDER 것만
+    return spec.get(provider) or spec.get("*") or own_model or legacy._DEFAULT_MODELS.get(provider)
 
 
 # ---------- 제공사별 LangChain 채팅 모델 ------------------------------------------

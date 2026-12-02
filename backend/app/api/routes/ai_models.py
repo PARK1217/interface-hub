@@ -48,7 +48,7 @@ def _view(user: User) -> dict:
             "agents": ms.LEVEL_AGENTS[lv],
             "saved": [r.to_dict() for r in chains.get(lv, [])] or None,
             "effective": [r.to_dict() for r in effective],
-            "default_chain": [r.to_dict() for r in ms.default_candidates(lv)],
+            "default_chain": [r.to_dict() for r in ms.fallback_candidates(lv)],
             "checks": [ms.cached_check(r) for r in effective[: ms.MAX_CHAIN_LENGTH]],
         })
     users = ms.user_models()

@@ -54,7 +54,7 @@ flowchart LR
 | 장애 원인 분석 (신규) | 장애·호출 로그·재시도·SLA·이상 점수·과거 사례로 원인 가설 1~3개와 점검 순서 제안 | `find_rca_target` `get_incident_detail` `get_recent_call_logs` `get_retry_stats` `get_sla_status` `get_anomaly_score` `search_similar_cases` | 근거 인용 답 / 대상 불명 → 되묻기 / 근거 없음 → LLM 없이 "근거 부족" | top |
 
 - AI 제공사는 **OpenAI · Anthropic 두 곳**입니다 (2026-12 정리: Mistral·HuggingFace 삭제. 임베딩은 원래 쓰지 않음 — 검색은 로컬 TF-IDF).
-- 모델은 관리자 화면 **「AI 모델 설정」**(`/ai-models`)에서 작업 종류(빠른 응답 · 일반 답변 · 원인 분석)마다 1·2순위를 고릅니다. 고르면 시험 호출로 키·크레딧·모델 이름을 확인하고, 확인된 모델만 `app_settings` 에 저장돼 재시작 없이 바로 적용됩니다. 둘 다 실패하면 기본 순서(`.env` `AI_FALLBACK_CHAIN` · `AGENT_MODEL_*`, 기본 openai gpt-6-luna → anthropic claude-haiku-5-5)의 나머지가 대신합니다 (LangChain `.with_fallbacks`).
+- 모델은 관리자 화면 **「AI 모델 설정」**(`/ai-models`)에서 작업 종류(빠른 응답 · 일반 답변 · 원인 분석)마다 1·2순위를 고릅니다. 고르면 시험 호출로 키·크레딧·모델 이름을 확인하고, 확인된 모델만 `app_settings` 에 저장돼 재시작 없이 바로 적용됩니다. 관리자 설정이 없으면 세 작업 모두 **1순위 anthropic claude-haiku-5-5 → 2순위 openai gpt-6-luna**(12/02 결정 — OpenAI 무료 등급 토큰 한도가 하루 가까이 막히는 일이 있어서)이고, 둘 다 실패하면 `.env` 기본 순서(`AI_FALLBACK_CHAIN` · `AGENT_MODEL_*`)의 나머지가 대신합니다 (LangChain `.with_fallbacks`).
 - 사용자는 질문 화면에서 관리자가 허용한 모델만 고를 수 있습니다(「빠른 답 · gpt-6-luna」처럼 쉬운 이름 + 실제 이름). 답이 안 나오면 오류 대신 안내와 「다른 모델로 다시 물어보기」 버튼이 나옵니다.
 - 공개 데모 계정(`AI_DEMO_USERNAMES`)은 싼 모델만 쓰고, 데모 계정 전체의 하루 비용이 `AI_DAILY_BUDGET_USD`(기본 $1)를 넘으면 LLM 을 부르지 않습니다. 모델 설정 저장은 `AI_SETTINGS_ADMINS` 계정만 할 수 있습니다(공개 데모 관리자는 보기만).
 - 기능 에이전트는 "정해진 도구 호출 → LLM 1회" 노드입니다. 모델마다 도구 호출 품질이 다르고 작은 모델의 도구 선택이 불안정해, 도구 선택을 LLM 에 맡기지 않았습니다. 도구·LLM 호출 수는 `max_steps` 로 제한합니다.

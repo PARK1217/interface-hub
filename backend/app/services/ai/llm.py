@@ -54,6 +54,7 @@ class LLMError:
 
       [프로바이더 측 일시 장애 — 잠시 후 재시도]
       - "rate_limited":      429 — 한도 초과 (분당/일당)
+      - "quota":             429 인데 몇 시간 뒤에나 풀리는 한도 (무결제 등급 토큰 한도 소진) — 바로 다음 모델
       - "no_credit":         크레딧(잔액) 부족 — OpenAI 429 insufficient_quota, Anthropic "credit balance is too low"
       - "budget_exceeded":   공개 데모 하루 비용 상한 도달 (LLM 을 부르지 않음)
       - "server_error":      500 — 프로바이더 내부 오류
@@ -204,7 +205,19 @@ def not_configured_error(provider: str) -> LLMError | None:
     return None
 
 
-_CREDIT_HINT = re.compile(r"(?i)insufficient_quota|credit balance|billing|exceeded your current quota|payment required")
+# 크레딧 없음: OpenAI insufficient_quota / Anthropic "credit balance is too low".
+# 'billing' 단어로는 판단하지 않음 — 몰림 제한 안내문에도 결제 페이지 주소(/account/billing)가 붙어 옴 (budgetBook 27e6a93)
+_CREDIT_HINT = re.compile(r"(?i)insufficient_quota|credit balance|exceeded your current quota|payment required")
+# "Please try again in 21h59m19.68s" — 오래 기다려야 풀리는 한도(무결제 등급 토큰 한도 소진) (budgetBook 31f40a9)
+_RETRY_AFTER = re.compile(r"(?i)try again in (?:(\d+)h)?(?:(\d+)m(?!s))?(?:([\d.]+)s)?")
+QUOTA_WAIT_SECONDS = 120
+
+
+def _long_wait_seconds(text: str) -> float | None:
+    m = _RETRY_AFTER.search(text or "")
+    if not m or not any(m.groups()):
+        return None
+    return int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 + float(m.group(3) or 0)
 
 
 class EmptyResponseError(Exception):
@@ -259,6 +272,18 @@ def error_from_exception(exc: BaseException, provider: str, model: str | None = 
                 title="크레딧(잔액) 부족",
                 detail=f"{provider} 계정의 크레딧·결제 한도가 부족해 호출이 거절됐습니다 (HTTP {status}).",
                 suggestion=f"{provider} 콘솔에서 결제·크레딧을 확인하거나, 관리자 화면 「AI 모델 설정」에서 다른 회사 모델을 1순위로 고르세요.",
+                body_excerpt=body,
+            )
+        wait = _long_wait_seconds(f"{body or ''} {exc}") if status == 429 else None
+        if wait is not None and wait > QUOTA_WAIT_SECONDS:
+            log.warning("LLM 사용 한도 소진 (provider=%s, %.0f초 뒤 풀림) → 다음 모델", provider, wait)
+            hours = wait / 3600
+            return LLMError(
+                kind="quota", provider=provider, status=status,
+                title="사용 한도를 다 씀 (몇 시간 뒤 풀림)",
+                detail=(f"{provider} 계정의 사용 한도를 다 써서 약 {hours:.1f}시간 뒤에 풀립니다 (HTTP 429). "
+                        "기다리지 않고 다음 모델로 넘어갑니다."),
+                suggestion=f"{provider} 콘솔에서 결제 수단·등급을 확인하거나, 관리자 화면 「AI 모델 설정」에서 다른 회사 모델을 1순위로 고르세요.",
                 body_excerpt=body,
             )
         log.warning("LLM HTTP %s (provider=%s): %s", status, provider, body)

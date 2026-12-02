@@ -127,7 +127,8 @@ async def test_snapshot_model_name_still_priced(two_providers, monkeypatch):
     monkeypatch.setattr(legacy, "get_settings", lambda: s)
     monkeypatch.setattr(tracing, "get_settings", lambda: s)
     tracer = Tracer(entry="chat", user_id=None, request="q", enabled=False)
-    res, _ = await agent_llm.ainvoke_llm("stats_agent", "q", tracker=LLMCallTracker(tracer, agent_id="stats_agent"))
+    res, _ = await agent_llm.ainvoke_llm("stats_agent", "q", tracker=LLMCallTracker(tracer, agent_id="stats_agent"),
+                                         candidates=[ModelRef("openai", "gpt-4o-mini")])
     assert isinstance(res, LLMResponse) and res.model == "gpt-4o-mini"
     step = [x for x in tracer.steps if x.kind == "llm"][0]
     assert step.model == "gpt-4o-mini-2024-07-18" and step.cost_krw is not None

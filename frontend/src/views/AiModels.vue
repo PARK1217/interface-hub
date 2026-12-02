@@ -365,7 +365,7 @@ async function saveChains() {
 }
 
 async function resetDefault() {
-  if (!confirm('관리자 설정을 지우고 기본 순서(OpenAI → Anthropic)로 되돌릴까요?')) return;
+  if (!confirm('관리자 설정을 지우고 기본 순서(Claude haiku → OpenAI luna)로 되돌릴까요?')) return;
   saving.value = true;
   try {
     applyView((await AiModels.save(null)).data);

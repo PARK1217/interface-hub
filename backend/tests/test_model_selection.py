@@ -86,6 +86,13 @@ def _user(name: str, role: UserRole = UserRole.ADMIN, uid: int = 1) -> User:
     (_http_error(400, '{"error": {"message": "Your credit balance is too low"}}'), "credit"),
     (_http_error(404, '{"error": "model_not_found"}'), "not_found"),
     (_http_error(429, '{"error": "rate limit"}'), "rate_limit"),
+    # 몇 시간 뒤에나 풀리는 한도 → quota (기다리지 않고 다음 모델), 짧은 대기는 그대로 rate_limit
+    (_http_error(429, "Rate limit reached for gpt-6-luna on tokens per min (TPM): Limit 100000, Used 99670. "
+                      "Please try again in 21h59m19.68s."), "quota"),
+    (_http_error(429, "Rate limit reached. Please try again in 1m30s."), "rate_limit"),
+    # 몰림 제한 안내문의 결제 페이지 주소(billing) 때문에 '크레딧 없음'으로 잘못 판정하지 않음
+    (_http_error(429, "Rate limit reached for gpt-6-luna on tokens per min. "
+                      "Add a payment method at https://platform.openai.com/account/billing"), "rate_limit"),
     (httpx.ReadTimeout("slow"), "timeout"),
 ])
 async def test_check_kinds(cfg, monkeypatch, exc, kind):
@@ -128,11 +135,12 @@ async def test_first_fails_then_second(cfg, monkeypatch):
 
 def test_candidates_admin_first_then_defaults_and_demo_filter(cfg):
     ms.set_for_test(chains={"top": [ModelRef("anthropic", "claude-sonnet-5-5")]})
-    assert ms.candidate_models("top") == [ModelRef("anthropic", "claude-sonnet-5-5"), ModelRef("openai", "gpt-6-luna"),
-                                          ModelRef("anthropic", "claude-haiku-5-5")]
+    # 관리자 1순위 → 코드 기본 haiku → luna
+    assert ms.candidate_models("top") == [ModelRef("anthropic", "claude-sonnet-5-5"),
+                                          ModelRef("anthropic", "claude-haiku-5-5"), ModelRef("openai", "gpt-6-luna")]
     # 데모 계정은 싼 모델(단가표 demo: true)만
-    assert ms.candidate_models("top", user_kind="demo") == [ModelRef("openai", "gpt-6-luna"),
-                                                            ModelRef("anthropic", "claude-haiku-5-5")]
+    assert ms.candidate_models("top", user_kind="demo") == [ModelRef("anthropic", "claude-haiku-5-5"),
+                                                            ModelRef("openai", "gpt-6-luna")]
 
 
 def test_user_kind_and_edit_rights(cfg):
@@ -382,3 +390,37 @@ def test_usage_prefers_saved_dollars(cfg, sqlite_db):
     assert u["total_cost_usd"] == pytest.approx(0.5)  # 그때 저장한 달러를 그대로 (단가가 바뀌어도 기록은 그대로)
     runs = c.get("/api/agent-runs").json()
     assert runs[0]["total_cost_usd"] == pytest.approx(0.5)
+
+
+def test_default_order_haiku_then_luna(cfg):
+    # 12/02 결정: 관리자 설정이 없으면 세 작업 모두 1순위 claude-haiku-5-5, 2순위 gpt-6-luna
+    for lv in ms.CHAIN_LEVELS:
+        assert ms.candidate_models(lv)[:2] == [ModelRef("anthropic", "claude-haiku-5-5"), ModelRef("openai", "gpt-6-luna")]
+
+
+def test_default_order_without_anthropic_key(cfg, monkeypatch):
+    # Anthropic 키가 없으면 luna 가 1순위 (haiku 는 건너뜀)
+    s = _settings(anthropic_api_key=None)
+    monkeypatch.setattr(legacy, "get_settings", lambda: s)
+    assert ms.candidate_models("balanced") == [ModelRef("openai", "gpt-6-luna")]
+
+
+async def test_quota_moves_to_next_model(cfg, monkeypatch):
+    ms.set_for_test(chains={"balanced": [ModelRef("openai", "gpt-6-luna"), ModelRef("anthropic", "claude-haiku-5-5")]})
+
+    def build(p, m, **kw):
+        if p == "openai":
+            return _Raises(exc=_http_error(429, "Rate limit reached ... Please try again in 21h59m19.68s."))
+        return _ok("haiku 답", model=m)
+
+    monkeypatch.setattr(agent_llm, "build_chat_model", build)
+    res, attempts = await agent_llm.ainvoke_llm("stats_agent", "q")
+    assert res.provider == "anthropic" and attempts[0]["kind"] == "quota"
+
+
+def test_ai_model_applies_only_to_own_provider(monkeypatch):
+    # AI_MODEL=gpt-6-luna 가 anthropic 모델 이름으로 쓰이면 안 됨
+    s = Settings(ai_provider="openai", ai_model="gpt-6-luna", openai_api_key="k", anthropic_api_key="a")
+    monkeypatch.setattr(legacy, "get_settings", lambda: s)
+    assert agent_llm.model_name_for("openai", "balanced") == "gpt-6-luna"
+    assert agent_llm.model_name_for("anthropic", "balanced") == "claude-haiku-5-5"

@@ -329,14 +329,29 @@ def default_candidates(level: str | None) -> list[ModelRef]:
     return out
 
 
+# 코드 기본 1·2순위 (관리자 설정이 없을 때, 세 작업 공통) — 12/02 사용자 결정 "haiku 1순위로":
+# OpenAI 가 결제 수단 없는 무료 등급이라 gpt-6-luna 토큰 한도를 여러 프로젝트가 같이 쓰면 하루 가까이 막힘.
+DEFAULT_CHAIN: tuple[ModelRef, ...] = (ModelRef("anthropic", "claude-haiku-5-5"), ModelRef("openai", "gpt-6-luna"))
+
+
+def fallback_candidates(level: str | None) -> list[ModelRef]:
+    """관리자 설정이 없을 때(또는 관리자 1·2순위가 모두 실패했을 때)의 순서:
+    코드 기본 haiku → luna (키 있는 것만) → .env 기본 순서(AI_FALLBACK_CHAIN · AGENT_MODEL_*)의 나머지."""
+    from app.services.ai.llm import key_configured
+
+    out = [r for r in DEFAULT_CHAIN if key_configured(r.provider)]
+    return out + [d for d in default_candidates(level) if d not in out]
+
+
 def candidate_models(level: str | None, *, user_kind: str | None = None) -> list[ModelRef]:
-    """시도할 순서: 관리자 1·2순위(키 있는 것만) → 기본 순서의 나머지. 데모 사용자는 데모 허용 모델만."""
+    """시도할 순서: 관리자 1·2순위 → (없으면) 코드 기본 haiku → luna, 키 있는 것만 → .env 기본 순서의 나머지.
+    데모 사용자는 데모 허용 모델만."""
     from app.services.ai.llm import is_configured, key_configured
 
     if not is_configured():  # AI_PROVIDER=fallback 이거나 키가 하나도 없음 → LLM 을 부르지 않음
         return []
     picked = [r for r in admin_chains().get(level or "", []) if key_configured(r.provider)]
-    out = picked + [d for d in default_candidates(level) if d not in picked]
+    out = picked + [d for d in fallback_candidates(level) if d not in picked]
     if user_kind == "demo":
         out = [r for r in out if is_demo_model(r)]
     return out
@@ -450,12 +465,13 @@ CHECK_REASON = {
     "not_found": "없는 모델 이름이거나 이 키로 쓸 수 없는 모델",
     "timeout": "응답 없음(30초)",
     "rate_limit": "요청 한도 초과 — 잠시 뒤 다시 확인",
+    "quota": "사용 한도를 다 씀 (몇 시간 뒤 풀림)",
     "empty": "빈 응답",
     "error": "호출 실패",
 }
 _KIND_FROM_LLM_ERROR = {
     "auth_failed": "auth", "forbidden": "auth", "model_not_found": "not_found", "no_credit": "credit",
-    "rate_limited": "rate_limit", "timeout": "timeout", "empty_response": "empty", "not_configured": "no_key",
+    "rate_limited": "rate_limit", "quota": "quota", "timeout": "timeout", "empty_response": "empty", "not_configured": "no_key",
 }
 _check_cache: dict[str, dict[str, Any]] = {}
 
