@@ -14,7 +14,6 @@ from sqlalchemy.orm import Session
 
 from app.agents import model_settings as ms
 from app.api.deps import get_db, require_role
-from app.core.config import get_settings
 from app.models import User, UserRole
 from app.services.ai.llm import key_configured
 from app.services.audit import record_audit
@@ -57,12 +56,13 @@ def _view(user: User) -> dict:
         "levels": levels,
         "catalog": ms.catalog(),
         "providers": [{"provider": p, "key_configured": key_configured(p)} for p in ms.providers()],
-        "user_models": [{**ms.user_model_view(m), "demo": ms.is_demo_model(m), "check": ms.cached_check(m)}
-                        for m in users],
+        "user_models": [{**ms.user_model_view(m), "demo": ms.is_demo_model(m), "check": ms.cached_check(m),
+                         "custom_label": m.key in ms.user_labels()} for m in users],
         "updated_at": ms.updated_at().isoformat() if ms.updated_at() else None,
         "can_edit": ms.can_edit(user),
         "is_demo_account": ms.is_demo_user(user),
-        "demo_daily_budget_usd": get_settings().ai_daily_budget_usd,
+        "demo_daily_budget_usd": ms.daily_budget_usd(),
+        "demo_max_input_per_1m_usd": ms.demo_max_input_price(),
     }
 
 
@@ -133,7 +133,7 @@ async def save_user_models(payload: UserModelsIn, request: Request, db: Session 
     if failed:
         raise HTTPException(status_code=400, detail=f"쓸 수 없는 모델이 있어 저장하지 않았어요: {' / '.join(failed)}")
     before = [r.key for r in ms.user_models()]
-    ms.save_user_models(db, parsed, user.id)
+    ms.save_user_models(db, parsed, user.id, labels=ms.parse_user_labels(payload.models))
     record_audit(db, actor=user, action="ai_models.user_models", resource_type="app_settings",
                  resource_id=ms.USER_MODELS_KEY, before={"models": before},
                  after={"models": [r.key for r in parsed]}, request=request)

@@ -2,9 +2,10 @@
 # 모델 단가 (100만 토큰당 USD, 표준 티어 · 배치/캐시 할인 제외)
 # - 각 제공사 "공식 가격 페이지"에서 확인한 값만 적습니다.
 # - 확인하지 못한 모델은 null → 화면에 "단가 확인 필요". 값을 지어내지 않습니다.
-# - 비용(원) = 토큰 × 단가 / 1,000,000 × 환율(한국은행 ECOS 저장값 → .env USD_KRW_RATE). 환율이 없으면 달러로 표시.
-# - label: 사용자 화면에 보일 쉬운 이름 (실제 모델 이름은 작게 함께 표시)
-# - demo: true = 공개 데모 계정이 쓸 수 있는 싼 모델 (2026-12-02 결정: gpt-6-luna · claude-haiku-5-5)
+# - 원화 = 달러 × 환율(한국은행 ECOS 저장값 → .env USD_KRW_RATE). 환율이 없으면 달러만 표시.
+# - 비용은 달러로 저장(토큰 × 단가 / 1,000,000)하고, 화면에서 환율을 곱해 원으로 보여 줍니다.
+# - 공개 데모가 쓸 수 있는 모델 = 입력 단가가 agents.yaml demo.max_input_per_1m_usd(기본 0.5) 이하 (자동)
+# - 사용자 화면 쉬운 이름은 관리자 화면에서 입력, 비우면 자동(luna·haiku·mini → "빠른 답", 그 밖 → "꼼꼼한 답")
 # - 2026-12: Mistral · HuggingFace 행 삭제 (키 정리)
 # ============================================================
 
@@ -14,32 +15,24 @@ usd_krw_rate_source: 한국은행 ECOS 731Y001 (원/미국달러 매매기준율
 models:
   - provider: openai
     model: gpt-6-luna               # 기본 1순위 (2026-12-01부터 운영 에이전트 모델)
-    label: 빠른 답
-    demo: true
     input_per_1m_usd: 0.10
     output_per_1m_usd: 0.50
     source_url: https://developers.openai.com/api/docs/pricing
     note: Standard 티어 Short context(입력 272K 토큰 이하) 단가, 2026-12-01 확인. 캐시 입력 0.01 (이 표는 캐시 할인 제외)
   - provider: openai
     model: gpt-4o-mini              # 예전 기본 모델
-    label: 가벼운 답
-    demo: false
     input_per_1m_usd: 0.15
     output_per_1m_usd: 0.60
     source_url: https://developers.openai.com/api/docs/pricing
     note: 스냅샷 gpt-4o-mini-2024-07-18 은 2027-01-14 종료 예정
   - provider: anthropic
     model: claude-haiku-5-5         # 기본 2순위
-    label: Claude 빠른 답
-    demo: true
     input_per_1m_usd: 0.10
     output_per_1m_usd: 0.50
     source_url: https://platform.claude.com/docs/en/about-claude/pricing
     note: 프롬프트 100k 토큰 이하 단가 (초과 시 0.50/2.50 — 이 프로젝트 프롬프트는 100k 미만)
   - provider: anthropic
     model: claude-sonnet-5-5
-    label: Claude 깊은 분석
-    demo: false
     input_per_1m_usd: 2
     output_per_1m_usd: 10
     source_url: https://platform.claude.com/docs/en/about-claude/pricing

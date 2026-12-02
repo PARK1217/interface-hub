@@ -1,6 +1,6 @@
 # ============================================================
 # Interface Hub 에이전트 구성 — 코드(app/agents/config.py)가 이 파일을 읽어
-# 그래프 경로·도구 목록·한도를 만듭니다. 모델 이름은 .env (AGENT_MODEL_*).
+# 그래프 경로·도구 목록·한도를 만듭니다. 모델 1·2순위는 관리자 화면 「AI 모델 설정」(기본값은 .env AGENT_MODEL_*).
 # ============================================================
 
 router:
@@ -55,6 +55,11 @@ agents:
     stop_when: 가설마다 근거 수치를 인용한 답을 만들었을 때. 대상을 못 정하면 되묻고, 근거가 하나도 없으면 LLM 없이 "근거 부족 — 운영자 확인 필요"로 끝낸다.
     max_steps: 8
     handoff_to: [human]
+
+# 공개 데모 계정 (.env AI_DEMO_USERNAMES) — kitten 과 같은 규칙
+demo:
+  max_input_per_1m_usd: 0.5    # 단가표 입력 단가가 이 값 이하인 모델만 데모가 쓸 수 있음 (단가 없으면 못 씀)
+  daily_budget_usd: 1          # 데모 계정 전체 하루 비용 상한 (.env AI_DAILY_BUDGET_USD 가 있으면 그 값)
 
 reviewer:
   enabled: false               # 각 에이전트가 이미 근거만으로 답하도록 제한됨 + no_match 면 LLM 호출 안 함

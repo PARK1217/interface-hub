@@ -93,8 +93,7 @@ def model_catalog() -> list[dict[str, Any]]:
     except OSError:
         return []
     return [
-        {"provider": m["provider"], "model": m["model"], "label": m.get("label") or m["model"],
-         "demo": bool(m.get("demo")), "input_per_1m_usd": m.get("input_per_1m_usd"),
+        {"provider": m["provider"], "model": m["model"], "input_per_1m_usd": m.get("input_per_1m_usd"),
          "output_per_1m_usd": m.get("output_per_1m_usd")}
         for m in data.get("models") or [] if m.get("provider") and m.get("model")
     ]
@@ -164,6 +163,7 @@ class StepRecord:
     input_tokens: int | None = None
     output_tokens: int | None = None
     cost_krw: Decimal | None = None
+    cost_usd: float | None = None
     latency_ms: int | None = None
     started_at: datetime = field(default_factory=now_kst)
     error: str | None = None
@@ -210,6 +210,14 @@ class Tracer:
         cost = sum((s.cost_krw for s in llm if s.cost_krw is not None), Decimal("0"))
         return tin, tout, cost
 
+    def total_usd(self) -> Decimal | None:
+        """단가를 아는 LLM 호출의 달러 합. LLM 호출이 없으면 0, 전부 단가를 모르면 None."""
+        llm = [s for s in self.steps if s.kind == "llm"]
+        known = [s.cost_usd for s in llm if s.cost_usd is not None]
+        if llm and not known and any(s.input_tokens is not None for s in llm):
+            return None
+        return Decimal(str(round(sum(known), 6)))
+
     # --- 저장 (요청이 끝날 때 한 번에) ---
     async def close(self, *, route: str | None, status: str, outcome: str | None, error: str | None = None,
                     also: Callable[[Session, uuid.UUID | None], None] | None = None) -> bool:
@@ -230,7 +238,7 @@ class Tracer:
                         user_ref=self.user_ref, user_kind=self.user_kind, chosen_model=self.chosen_model,
                         request_summary=self.request_summary, route=route, status=status,
                         outcome=outcome, error=redact(error, 500), total_input_tokens=tin, total_output_tokens=tout,
-                        total_cost_krw=cost,
+                        total_cost_krw=cost, total_cost_usd=self.total_usd(),
                     ))
                     db.flush()
                     # seq 순서(= 생성 순서)로 넣으므로 부모 단계가 항상 먼저 들어감
@@ -239,6 +247,7 @@ class Tracer:
                         kind=x.kind, name=x.name, agent_id=x.agent_id, model=x.model,
                         input_summary=x.input_summary, output_summary=x.output_summary,
                         input_tokens=x.input_tokens, output_tokens=x.output_tokens, cost_krw=x.cost_krw,
+                        cost_usd=None if x.cost_usd is None else Decimal(str(round(x.cost_usd, 6))),
                         latency_ms=x.latency_ms, started_at=x.started_at, error=x.error,
                     ) for x in sorted(self.steps, key=lambda y: y.seq)])
                     db.commit()
@@ -324,6 +333,10 @@ class LLMCallTracker(BaseCallbackHandler):
             step.cost_krw = (cost_krw(call.provider, call.model, call.input_tokens, call.output_tokens)
                              if price_for(call.provider, call.model) != (None, None)
                              else cost_krw(call.provider, call.requested_model, call.input_tokens, call.output_tokens))
+            # 달러 비용 저장 (응답 스냅샷 이름 → 요청한 이름 순서로 단가 찾기)
+            step.cost_usd = cost_usd(call.model, call.input_tokens, call.output_tokens)
+            if step.cost_usd is None:
+                step.cost_usd = cost_usd(call.requested_model, call.input_tokens, call.output_tokens)
             step.finish(output=call.text or None, error=None if call.ok else "빈 응답")
 
     def on_llm_error(self, error: BaseException, *, run_id: uuid.UUID, **kwargs: Any) -> None:

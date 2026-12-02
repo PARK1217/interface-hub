@@ -314,3 +314,71 @@ def test_demo_admin_cannot_touch_settings_admin(cfg, sqlite_db, monkeypatch):
     c = _client(users.router, _user("admin"), sqlite_db)
     assert c.post("/api/users/50/reset-password").status_code == 403
     assert c.post("/api/users", json={"username": "owner", "password": "Aa1!aaaaaa", "role": "ADMIN"}).status_code == 403
+
+
+# ---------- kitten 과 맞춘 규칙 (12/02): 데모 모델 자동 · 쉬운 이름 · 달러 저장 --------------------------
+
+def test_demo_models_by_price_and_labels(cfg):
+    # 단가표 입력 단가 $0.5/100만 이하면 데모 허용 (자동), 단가 없으면 불가
+    assert ms.is_demo_model(ModelRef("openai", "gpt-6-luna")) and ms.is_demo_model(ModelRef("openai", "gpt-4o-mini"))
+    assert ms.is_demo_model(ModelRef("anthropic", "claude-haiku-5-5"))
+    assert not ms.is_demo_model(ModelRef("anthropic", "claude-sonnet-5-5"))
+    assert not ms.is_demo_model(ModelRef("openai", "mystery-model"))
+    # 쉬운 이름: 관리자 입력 → 없으면 기본값 (luna·haiku "빠른 답", sonnet "꼼꼼한 답")
+    assert ms.label_for(ModelRef("anthropic", "claude-sonnet-5-5")) == "꼼꼼한 답"
+    ms.set_for_test(users=[ModelRef("openai", "gpt-6-luna")], labels={"openai:gpt-6-luna": "가성비 답"})
+    assert ms.user_model_view(ModelRef("openai", "gpt-6-luna"))["display"] == "가성비 답 · gpt-6-luna"
+    assert ms.user_model_view(ModelRef("anthropic", "claude-haiku-5-5"))["label"] == "빠른 답"
+
+
+def test_daily_budget_order(cfg, monkeypatch):
+    assert ms.daily_budget_usd() == 1.0  # cfg 는 .env 값 1.0
+    s = _settings(ai_daily_budget_usd=None)
+    monkeypatch.setattr(ms, "get_settings", lambda: s)
+    assert ms.daily_budget_usd() == 1.0  # .env 가 없으면 agents.yaml demo.daily_budget_usd
+
+
+def test_save_user_model_labels(cfg, sqlite_db, monkeypatch):
+    monkeypatch.setattr(agent_llm, "build_chat_model", lambda p, m, **kw: _ok("ok", model=m))
+    c = _client(ai_models.router, _user("owner"), sqlite_db)
+    r = c.put("/api/admin/ai-models/user-models", json={"models": [
+        {"provider": "openai", "model": "gpt-6-luna", "label": "가성비 답"},
+        {"provider": "anthropic", "model": "claude-sonnet-5-5", "label": ""}]})
+    assert r.status_code == 200
+    views = {m["model"]: (m["display"], m["demo"], m["custom_label"]) for m in r.json()["user_models"]}
+    assert views == {"gpt-6-luna": ("가성비 답 · gpt-6-luna", True, True),
+                     "claude-sonnet-5-5": ("꼼꼼한 답 · claude-sonnet-5-5", False, False)}
+    ms.set_for_test()
+    with sqlite_db() as db:
+        ms.load_settings(db)
+    assert ms.label_for(ModelRef("openai", "gpt-6-luna")) == "가성비 답"
+
+
+async def test_cost_saved_in_dollars(world, cfg, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(agent_llm, "build_chat_model",
+                        lambda p, m, **kw: _ok("통계 답", tin=1000, tout=200, model="gpt-6-luna-2026-11-01"))
+    res = await run_ask("지금 실패율 높은 인터페이스 통계 보여줘", user_kind="admin")
+    assert res["mode"] == "llm"
+    expected = tracing.cost_usd("gpt-6-luna", 1000, 200)
+    with world() as db:
+        run = db.get(AgentRun, uuid.UUID(res["run_id"]))
+        step = db.query(AgentStep).filter(AgentStep.run_id == run.run_id, AgentStep.kind == "llm").one()
+        assert float(step.cost_usd) == pytest.approx(expected)  # 스냅샷 이름도 단가표 이름으로
+        assert float(run.total_cost_usd) == pytest.approx(expected)
+
+
+def test_usage_prefers_saved_dollars(cfg, sqlite_db):
+    now = now_kst()
+    rid = uuid.uuid4()
+    with sqlite_db() as db:
+        db.add(AgentRun(run_id=rid, entry="chat", status="ok", user_kind="member", total_cost_krw=Decimal("0"),
+                        started_at=now, finished_at=now))
+        db.flush()
+        db.add(AgentStep(step_id=uuid.uuid4(), run_id=rid, seq=1, kind="llm", name="x", agent_id="stats_agent",
+                         model="gpt-6-luna", input_tokens=10, output_tokens=5, cost_usd=Decimal("0.5"), started_at=now))
+        db.commit()
+    c = _client(agent_runs.router, _user("viewer", UserRole.VIEWER), sqlite_db)
+    u = c.get("/api/agent-runs/usage", params={"period": "today"}).json()
+    assert u["total_cost_usd"] == pytest.approx(0.5)  # 그때 저장한 달러를 그대로 (단가가 바뀌어도 기록은 그대로)
+    runs = c.get("/api/agent-runs").json()
+    assert runs[0]["total_cost_usd"] == pytest.approx(0.5)

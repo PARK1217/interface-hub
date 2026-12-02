@@ -38,6 +38,7 @@ class AgentRun(Base):
     total_input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     total_output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     total_cost_krw: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, default=0)
+    total_cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), default=None)  # 단가 아는 LLM 호출 합
     error: Mapped[str | None] = mapped_column(Text, default=None)
 
     __table_args__ = (Index("idx_agent_runs_started", started_at.desc()),)
@@ -62,7 +63,9 @@ class AgentStep(Base):
     output_summary: Mapped[str | None] = mapped_column(Text, default=None)
     input_tokens: Mapped[int | None] = mapped_column(Integer, default=None)   # API 응답 usage 그대로
     output_tokens: Mapped[int | None] = mapped_column(Integer, default=None)
-    cost_krw: Mapped[Decimal | None] = mapped_column(Numeric(12, 4), default=None)  # 단가·환율 없으면 NULL
+    cost_krw: Mapped[Decimal | None] = mapped_column(Numeric(12, 4), default=None)  # 단가·환율 없으면 NULL (예전 값, 화면은 달러×환율)
+    # 달러 비용 (토큰 × 단가표). 단가 없으면 NULL — 화면은 이 값 × 기준 환율로 원화 표시 (kitten 과 같은 규칙)
+    cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), default=None)
     latency_ms: Mapped[int | None] = mapped_column(Integer, default=None)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     error: Mapped[str | None] = mapped_column(Text, default=None)

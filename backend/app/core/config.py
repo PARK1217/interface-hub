@@ -69,7 +69,7 @@ class Settings(BaseSettings):
     # 공개 데모 — 로그인 화면에 비밀번호가 공개된 계정 (쉼표 구분). 이 계정들의 AI 사용은 "데모"로 묶여
     # 싼 모델만 쓰고, 하루 비용 합이 AI_DAILY_BUDGET_USD 를 넘으면 LLM 을 부르지 않음.
     ai_demo_usernames: str = "admin,operator,viewer"
-    ai_daily_budget_usd: float | None = 1.0
+    ai_daily_budget_usd: float | None = None  # 비우면 agents.yaml demo.daily_budget_usd → 1 (kitten 과 같은 순서)
     # AI 모델 설정을 바꿀 수 있는 계정 (쉼표 구분, ADMIN 역할 + 데모 계정이 아닐 것). 비우면 아무도 못 바꿈(보기만).
     ai_settings_admins: str = ""
 

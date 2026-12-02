@@ -50,5 +50,10 @@ def forbidden_tools() -> list[str]:
     return list(load_agent_config().get("forbidden_tools") or [])
 
 
+def demo_config() -> dict[str, Any]:
+    """공개 데모 규칙 (agents.yaml demo): max_input_per_1m_usd(싼 모델 기준), daily_budget_usd."""
+    return dict(load_agent_config().get("demo") or {})
+
+
 def max_steps(agent_id: str) -> int:
     return int(agent_config(agent_id).get("max_steps") or get_settings().agent_max_steps)

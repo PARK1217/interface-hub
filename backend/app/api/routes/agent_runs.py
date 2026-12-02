@@ -133,19 +133,24 @@ def _llm_counts(db: Session, run_ids: list[uuid.UUID]) -> dict[uuid.UUID, tuple[
     if not run_ids:
         return {}
     rows = db.execute(
-        select(AgentStep.run_id, AgentStep.model, AgentStep.input_tokens, AgentStep.output_tokens)
+        select(AgentStep.run_id, AgentStep.model, AgentStep.input_tokens, AgentStep.output_tokens, AgentStep.cost_usd)
         .where(AgentStep.run_id.in_(run_ids))
         .where(AgentStep.kind == "llm")
     ).all()
     out: dict[uuid.UUID, list] = {}
-    for run_id, model, inp, outp in rows:
+    for run_id, model, inp, outp, saved in rows:
         acc = out.setdefault(run_id, [0, 0, 0.0])
         acc[0] += 1
-        usd = cost_usd(model, inp, outp)
+        usd = _step_usd(saved, model, inp, outp)
         if usd is None and inp is not None:
             acc[1] += 1
         acc[2] = None if usd is None or acc[2] is None else acc[2] + usd
     return {k: (v[0], v[1], v[2]) for k, v in out.items()}
+
+
+def _step_usd(saved: Decimal | None, model: str | None, inp: int | None, outp: int | None) -> float | None:
+    """저장된 달러 비용(2026-12 이후) → 없으면 단가표로 계산 (예전 기록)."""
+    return float(saved) if saved is not None else cost_usd(model, inp, outp)
 
 
 def _krw(usd: float | None, rate: dict | None) -> Decimal | None:
@@ -231,11 +236,16 @@ def usage(
     """LLM 토큰·비용 합계 (오늘 / 이번 달 / 7일 / 30일) — 에이전트×모델 · 모델별 · 기능별 · 사용자 구분별.
     비용(달러)은 단가표, 원화는 달러 × 기준 환율(ECOS → USD_KRW_RATE). 데모 하루 상한 대비 오늘 사용액도 함께."""
     since = _since(period)
-    with_tokens = func.sum(case((AgentStep.input_tokens.is_not(None), 1), else_=0))
+    # 저장된 달러 비용(2026-12 이후)은 그대로 더하고, 없는 예전 기록만 단가표로 계산
+    unsaved = AgentStep.cost_usd.is_(None)
+    with_tokens = func.sum(case((unsaved & AgentStep.input_tokens.is_not(None), 1), else_=0))
     rows = db.execute(
         select(
             AgentStep.agent_id, AgentStep.model, AgentRun.user_kind, func.count(AgentStep.step_id),
             func.coalesce(func.sum(AgentStep.input_tokens), 0), func.coalesce(func.sum(AgentStep.output_tokens), 0),
+            func.sum(AgentStep.cost_usd),
+            func.coalesce(func.sum(case((unsaved, AgentStep.input_tokens), else_=0)), 0),
+            func.coalesce(func.sum(case((unsaved, AgentStep.output_tokens), else_=0)), 0),
             with_tokens,
         )
         .join(AgentRun, AgentRun.run_id == AgentStep.run_id)
@@ -244,11 +254,15 @@ def usage(
         .group_by(AgentStep.agent_id, AgentStep.model, AgentRun.user_kind)
     ).all()
     base = []
-    for agent_id, model, kind, calls, tin, tout, n_tok in rows:
-        usd = cost_usd(model, int(tin), int(tout)) if int(n_tok or 0) else 0.0
+    for agent_id, model, kind, calls, tin, tout, saved, tin_old, tout_old, n_old in rows:
+        old = cost_usd(model, int(tin_old), int(tout_old)) if int(n_old or 0) else 0.0
+        if old is None:  # 예전 기록 중 단가를 모르는 호출
+            usd = float(saved) if saved is not None else None
+        else:
+            usd = (float(saved) if saved is not None else 0.0) + old
         base.append({"agent_id": agent_id, "model": model, "user_kind": kind, "calls": int(calls),
                      "input_tokens": int(tin), "output_tokens": int(tout), "usd": usd,
-                     "unpriced": int(n_tok or 0) if usd is None else 0})
+                     "unpriced": int(n_old or 0) if old is None else 0})
     rate = fx.current_rate()
     from app.agents.model_settings import demo_budget_status
 
@@ -312,7 +326,7 @@ def get_run(
         so = StepOut.model_validate(s, from_attributes=True)
         so.cost_krw = None
         if s.kind == "llm":
-            so.cost_usd = cost_usd(s.model, s.input_tokens, s.output_tokens)
+            so.cost_usd = _step_usd(s.cost_usd, s.model, s.input_tokens, s.output_tokens)
             so.cost_krw = _krw(so.cost_usd, rate)
         step_out.append(so)
     return RunDetail(run=_run_out(run, counts, rate), steps=step_out, path=path)

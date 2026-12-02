@@ -100,7 +100,11 @@ def parse_chains(value: Any) -> dict[str, list[ModelRef]] | str:
     return out
 
 
+MAX_LABEL = 20
+
+
 def parse_user_models(value: Any) -> list[ModelRef] | str:
+    """사용자 모델 목록. 각 항목의 label(쉬운 이름, 선택)은 parse_user_labels 로 따로 읽음."""
     if not isinstance(value, list):
         return "models 는 배열이어야 합니다"
     if len(value) > MAX_USER_MODELS:
@@ -110,14 +114,28 @@ def parse_user_models(value: Any) -> list[ModelRef] | str:
         ref = parse_model_ref(item)
         if isinstance(ref, str):
             return ref
+        label = str(item.get("label") or "").strip()
+        if len(label) > MAX_LABEL:
+            return f"쉬운 이름은 {MAX_LABEL}자까지예요 ({label[:MAX_LABEL]}…)"
         if ref not in refs:
             refs.append(ref)
     return refs
 
 
+def parse_user_labels(value: Any) -> dict[str, str]:
+    """관리자가 입력한 쉬운 이름 {provider:model: label} (비우면 자동)."""
+    out: dict[str, str] = {}
+    for item in value if isinstance(value, list) else []:
+        ref = parse_model_ref(item)
+        label = str((item or {}).get("label") or "").strip()[:MAX_LABEL] if isinstance(item, dict) else ""
+        if not isinstance(ref, str) and label:
+            out[ref.key] = label
+    return out
+
+
 # ---------- 저장값 (메모리 + app_settings) ----------------------------------------------
 
-_state: dict[str, Any] = {"chains": {}, "user_models": [], "updated_at": None, "loaded_at": 0.0}
+_state: dict[str, Any] = {"chains": {}, "user_models": [], "labels": {}, "updated_at": None, "loaded_at": 0.0}
 
 
 def _load(db) -> None:
@@ -134,13 +152,16 @@ def _load(db) -> None:
             chains = parsed
             updated_at = rows[CHAINS_KEY].updated_at
     users: list[ModelRef] = []
+    labels: dict[str, str] = {}
     if USER_MODELS_KEY in rows:
         parsed_u = parse_user_models(rows[USER_MODELS_KEY].value)
         if isinstance(parsed_u, str):
             log.error("저장된 사용자 모델 목록이 올바르지 않아 비워 둡니다: %s", parsed_u)
         else:
             users = parsed_u
-    _state.update(chains=chains, user_models=users, updated_at=updated_at, loaded_at=time.monotonic())
+            labels = parse_user_labels(rows[USER_MODELS_KEY].value)
+    _state.update(chains=chains, user_models=users, labels=labels, updated_at=updated_at,
+                  loaded_at=time.monotonic())
 
 
 def load_settings(db) -> None:
@@ -172,6 +193,10 @@ def admin_chains() -> dict[str, list[ModelRef]]:
 
 def user_models() -> list[ModelRef]:
     return _state["user_models"]
+
+
+def user_labels() -> dict[str, str]:
+    return _state["labels"]
 
 
 def updated_at() -> datetime | None:
@@ -206,21 +231,25 @@ def save_chains(db, chains: dict[str, list[ModelRef]] | None, user_id: int | Non
     _state.update(chains=chains, updated_at=now_kst())
 
 
-def save_user_models(db, models: list[ModelRef], user_id: int | None) -> None:
+def save_user_models(db, models: list[ModelRef], user_id: int | None, labels: dict[str, str] | None = None) -> None:
     from app.models import AppSetting
 
+    labels = {k: v for k, v in (labels or {}).items() if any(m.key == k for m in models)}
     if not models:
         row = db.get(AppSetting, USER_MODELS_KEY)
         if row is not None:
             db.delete(row)
     else:
-        _upsert(db, USER_MODELS_KEY, [r.to_dict() for r in models], user_id)
+        _upsert(db, USER_MODELS_KEY,
+                [{**r.to_dict(), **({"label": labels[r.key]} if r.key in labels else {})} for r in models], user_id)
     db.commit()
-    _state["user_models"] = list(models)
+    _state.update(user_models=list(models), labels=labels)
 
 
-def set_for_test(chains: dict[str, list[ModelRef]] | None = None, users: list[ModelRef] | None = None) -> None:
-    _state.update(chains=chains or {}, user_models=users or [], updated_at=None, loaded_at=time.monotonic())
+def set_for_test(chains: dict[str, list[ModelRef]] | None = None, users: list[ModelRef] | None = None,
+                 labels: dict[str, str] | None = None) -> None:
+    _state.update(chains=chains or {}, user_models=users or [], labels=labels or {}, updated_at=None,
+                  loaded_at=time.monotonic())
 
 
 # ---------- 모델 목록 · 이름 --------------------------------------------------------------
@@ -229,8 +258,14 @@ def catalog() -> list[dict[str, Any]]:
     from app.agents.tracing import model_catalog
     from app.services.ai.llm import key_configured
 
-    return [{**m, "key_configured": key_configured(m["provider"])}
-            for m in model_catalog() if m["provider"] in providers()]
+    out = []
+    for m in model_catalog():
+        if m["provider"] not in providers():
+            continue
+        ref = ModelRef(m["provider"], m["model"])
+        out.append({**m, "key_configured": key_configured(m["provider"]), "demo": is_demo_model(ref),
+                    "default_label": default_label(m["model"]), "label": label_for(ref)})
+    return out
 
 
 def _catalog_row(ref: ModelRef) -> dict[str, Any] | None:
@@ -239,16 +274,42 @@ def _catalog_row(ref: ModelRef) -> dict[str, Any] | None:
     return next((m for m in model_catalog() if m["provider"] == ref.provider and m["model"] == ref.model), None)
 
 
+_FAST_NAME = re.compile(r"luna|haiku|mini|nano|flash", re.I)
+
+
+def default_label(model: str) -> str:
+    """쉬운 이름 기본값 (kitten 과 같음): 싸고 빠른 모델은 "빠른 답", 나머지는 "꼼꼼한 답"."""
+    return "빠른 답" if _FAST_NAME.search(model or "") else "꼼꼼한 답"
+
+
 def label_for(ref: ModelRef) -> str:
-    """사용자 화면 쉬운 이름 (단가표 label). 없으면 회사 이름."""
-    row = _catalog_row(ref)
-    return row["label"] if row else {"openai": "OpenAI", "anthropic": "Claude"}.get(ref.provider, ref.provider)
+    """사용자 화면 쉬운 이름: 관리자가 입력한 이름 → 없으면 기본값."""
+    return _state["labels"].get(ref.key) or default_label(ref.model)
+
+
+def demo_max_input_price() -> float:
+    from app.agents.config import demo_config
+
+    v = demo_config().get("max_input_per_1m_usd")
+    return float(v) if v is not None else 0.5
 
 
 def is_demo_model(ref: ModelRef) -> bool:
-    """공개 데모 계정이 쓸 수 있는 싼 모델 (단가표 demo: true)."""
+    """공개 데모 계정이 쓸 수 있는 싼 모델: 단가표 입력 단가가 기준(기본 $0.5/100만) 이하. 단가 없으면 못 씀."""
     row = _catalog_row(ref)
-    return bool(row and row["demo"])
+    price = row.get("input_per_1m_usd") if row else None
+    return price is not None and float(price) <= demo_max_input_price()
+
+
+def daily_budget_usd() -> float:
+    """데모 하루 비용 상한: .env AI_DAILY_BUDGET_USD → agents.yaml demo.daily_budget_usd → 1."""
+    from app.agents.config import demo_config
+
+    env = get_settings().ai_daily_budget_usd
+    if env is not None:
+        return float(env)
+    v = demo_config().get("daily_budget_usd")
+    return float(v) if v is not None else 1.0
 
 
 # ---------- 시도 순서 ---------------------------------------------------------------------
@@ -342,7 +403,7 @@ def user_model_view(ref: ModelRef) -> dict[str, Any]:
 # ---------- 데모 하루 비용 상한 ------------------------------------------------------------
 
 def demo_cost_today_usd(db) -> float:
-    """오늘(KST) 데모 계정 실행의 LLM 비용 합 (달러, 단가표 기준). 단가 모르는 호출은 0 으로 셈 — 데모는 단가 있는 모델만 씀."""
+    """오늘(KST) 데모 계정 실행의 LLM 비용 합 (저장된 달러 비용, 없으면 단가표로 계산). 단가 모르는 호출은 0."""
     from sqlalchemy import select
 
     from app.agents.tracing import cost_usd
@@ -350,23 +411,20 @@ def demo_cost_today_usd(db) -> float:
 
     start = now_kst().replace(hour=0, minute=0, second=0, microsecond=0)
     rows = db.execute(
-        select(AgentStep.model, AgentStep.input_tokens, AgentStep.output_tokens)
+        select(AgentStep.cost_usd, AgentStep.model, AgentStep.input_tokens, AgentStep.output_tokens)
         .join(AgentRun, AgentRun.run_id == AgentStep.run_id)
         .where(AgentRun.user_kind == "demo", AgentStep.kind == "llm", AgentStep.started_at >= start)
     ).all()
-    return round(sum(cost_usd(m, i, o) or 0.0 for m, i, o in rows), 6)
+    return round(sum(float(c) if c is not None else (cost_usd(m, i, o) or 0.0) for c, m, i, o in rows), 6)
 
 
 def demo_budget_status(db) -> dict[str, Any]:
-    limit = get_settings().ai_daily_budget_usd
+    limit = daily_budget_usd()
     used = demo_cost_today_usd(db)
     return {"limit_usd": limit, "used_usd": used, "exceeded": limit is not None and used >= limit}
 
 
 async def demo_budget_exceeded() -> bool:
-    if get_settings().ai_daily_budget_usd is None:
-        return False
-
     def _do() -> bool:
         from app.core import database
 

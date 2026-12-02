@@ -54,7 +54,8 @@ def init_db() -> None:
 # (Jenkins 헬스체크는 /docs 만 보므로 경고 로그만으로는 배포 뒤 장애를 못 잡음)
 REQUIRED_COLUMNS: dict[str, tuple[str, ...]] = {
     "ai_query_logs": ("run_id",),
-    "agent_runs": ("user_kind", "chosen_model"),
+    "agent_runs": ("user_kind", "chosen_model", "total_cost_usd"),
+    "agent_steps": ("cost_usd",),
 }
 
 
@@ -153,6 +154,9 @@ _DEMO_MIGRATIONS: list[str] = [
     "ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS user_kind VARCHAR(10)",
     "ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS chosen_model VARCHAR(120)",
     "CREATE INDEX IF NOT EXISTS ix_agent_runs_user_kind ON agent_runs(user_kind)",
+    # 비용은 달러로 저장 (화면에서 ECOS 환율을 곱해 원 표시)
+    "ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS total_cost_usd NUMERIC(12, 6)",
+    "ALTER TABLE agent_steps ADD COLUMN IF NOT EXISTS cost_usd NUMERIC(12, 6)",
 ]
 
 
