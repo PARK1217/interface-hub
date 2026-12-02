@@ -30,6 +30,12 @@ const routes = [
     meta: { title: '에이전트 실행 기록', auditorOnly: true },
   },
   {
+    path: '/ai-models',
+    component: () => import('@/views/AiModels.vue'),
+    // 보기는 ADMIN 역할 전체, 저장은 서버가 AI_SETTINGS_ADMINS 계정만 허용
+    meta: { title: 'AI 모델 설정', adminOnly: true },
+  },
+  {
     path: '/users',
     component: () => import('@/views/Users.vue'),
     meta: { title: '사용자 관리', adminOnly: true },

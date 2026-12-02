@@ -21,13 +21,20 @@
       </v-card>
     </v-expand-transition>
 
-    <!-- 에이전트별·모델별 사용량 -->
+    <!-- 토큰·비용 합계 (오늘 / 이번 달 / 7일 / 30일) — 에이전트×모델 · 모델별 · 기능별 · 사용자 구분별 -->
     <v-card class="mb-4">
-      <v-card-title class="d-flex align-center">
-        <span class="text-subtitle-1">에이전트·모델별 토큰과 비용</span>
+      <v-card-title class="d-flex align-center flex-wrap ga-2">
+        <span class="text-subtitle-1">토큰과 비용</span>
         <v-spacer />
+        <v-btn-toggle v-model="groupBy" density="compact" mandatory variant="outlined" divided>
+          <v-btn value="rows">에이전트×모델</v-btn>
+          <v-btn value="by_model">모델별</v-btn>
+          <v-btn value="by_agent">기능별</v-btn>
+          <v-btn value="by_user_kind">사용자 구분별</v-btn>
+        </v-btn-toggle>
         <v-btn-toggle v-model="period" density="compact" mandatory color="primary" variant="outlined">
           <v-btn value="today">오늘</v-btn>
+          <v-btn value="month">이번 달</v-btn>
           <v-btn value="7d">7일</v-btn>
           <v-btn value="30d">30일</v-btn>
         </v-btn-toggle>
@@ -37,30 +44,55 @@
           <v-chip variant="tonal" prepend-icon="mdi-format-list-numbered">요청 {{ usage.runs }}건</v-chip>
           <v-chip variant="tonal" prepend-icon="mdi-arrow-down">입력 토큰 {{ num(usage.total_input_tokens) }}</v-chip>
           <v-chip variant="tonal" prepend-icon="mdi-arrow-up">출력 토큰 {{ num(usage.total_output_tokens) }}</v-chip>
-          <v-chip v-if="usageKrwReady" variant="tonal" prepend-icon="mdi-currency-krw">비용 {{ won(usage.total_cost_krw) }}</v-chip>
-          <v-chip v-else variant="tonal" prepend-icon="mdi-currency-usd" title="환율(USD_KRW_RATE)이 없어 달러로 표시">
-            비용 {{ usd(usage.total_cost_usd) }}
+          <v-chip variant="tonal" color="primary" prepend-icon="mdi-cash">
+            비용 {{ costText(usage.total_cost_usd, usage.total_cost_krw) }}
           </v-chip>
-          <v-chip v-if="usageUsdUnknown > 0" color="warning" variant="tonal" prepend-icon="mdi-alert-outline">
-            단가 확인 필요 {{ usageUsdUnknown }}건 (비용 합계에서 빠짐)
+          <v-chip v-if="usage.unpriced_calls > 0" color="warning" variant="tonal" prepend-icon="mdi-alert-outline">
+            단가 없음 {{ usage.unpriced_calls }}건 (합계에서 빠짐 — 단가표에 추가 필요)
           </v-chip>
+          <v-chip variant="outlined" size="small" prepend-icon="mdi-swap-horizontal" :title="usage.fx?.source ?? ''">
+            {{ fxText(usage) }}
+          </v-chip>
+        </div>
+        <!-- 데모 하루 상한 대비 오늘 사용액 (공개 데모 계정 전체 합) -->
+        <div v-if="usage?.demo_budget" class="mb-3" style="max-width: 520px">
+          <div class="d-flex text-caption mb-1">
+            <span>데모 계정 오늘 사용액</span>
+            <v-spacer />
+            <span>
+              {{ usd(usage.demo_budget.used_usd) }}
+              <template v-if="usage.demo_budget.limit_usd != null"> / 상한 {{ usd(usage.demo_budget.limit_usd) }}</template>
+              <template v-else> (상한 없음)</template>
+            </span>
+          </div>
+          <v-progress-linear
+            v-if="usage.demo_budget.limit_usd"
+            :model-value="Math.min(100, (usage.demo_budget.used_usd / usage.demo_budget.limit_usd) * 100)"
+            :color="usage.demo_budget.exceeded ? 'error' : 'success'"
+            height="8"
+            rounded
+          />
+          <div v-if="usage.demo_budget.exceeded" class="text-caption text-error mt-1">
+            상한에 닿아 오늘은 데모 계정의 AI 호출을 멈췄어요 (자정에 다시 열림).
+          </div>
         </div>
         <v-data-table
           :headers="usageHeaders"
-          :items="usage?.rows ?? []"
+          :items="usageItems"
           density="compact"
           :items-per-page="-1"
           hide-default-footer
           no-data-text="이 기간에 LLM 호출이 없습니다 (LLM 미설정이면 모든 답이 fallback 모드)"
         >
-          <template #item.agent_id="{ item }">{{ agentLabel(item.agent_id) }}</template>
+          <template #item.agent_id="{ item }">{{ agentLabel(item.agent_id ?? null) }}</template>
+          <template #item.user_kind="{ item }">{{ kindName(item.user_kind) }}</template>
+          <template #item.model="{ item }"><code>{{ item.model ?? '-' }}</code></template>
           <template #item.input_tokens="{ item }">{{ num(item.input_tokens) }}</template>
           <template #item.output_tokens="{ item }">{{ num(item.output_tokens) }}</template>
-          <template #item.cost_krw="{ item }">
-            <span v-if="item.cost_krw !== null && item.unpriced_calls === 0">{{ won(item.cost_krw) }}</span>
-            <span v-else-if="item.cost_usd !== null">{{ usd(item.cost_usd) }}</span>
-            <v-chip v-else size="x-small" color="warning" variant="tonal">단가 확인 필요</v-chip>
-            <span v-if="item.cost_krw !== null && item.unpriced_calls > 0 && item.cost_usd === null" class="text-caption text-warning ml-1">
+          <template #item.cost="{ item }">
+            <span v-if="item.cost_usd !== null">{{ costText(item.cost_usd, item.cost_krw) }}</span>
+            <v-chip v-else size="x-small" color="warning" variant="tonal">단가 없음</v-chip>
+            <span v-if="item.cost_usd !== null && item.unpriced_calls > 0" class="text-caption text-warning ml-1">
               (+{{ item.unpriced_calls }}건 단가 없음)
             </span>
           </template>
@@ -126,10 +158,15 @@
           <span v-else class="text-caption text-medium-emphasis">LLM 호출 없음</span>
         </template>
         <template #item.total_cost_krw="{ item }">
-          <span v-if="item.llm_calls && item.unpriced_llm_calls === 0">{{ won(item.total_cost_krw) }}</span>
-          <span v-else-if="item.llm_calls && item.total_cost_usd !== null">{{ usd(item.total_cost_usd) }}</span>
-          <v-chip v-else-if="item.llm_calls" size="x-small" color="warning" variant="tonal">단가 확인 필요</v-chip>
+          <span v-if="item.llm_calls && item.total_cost_usd !== null">{{ costText(item.total_cost_usd, item.total_cost_krw) }}</span>
+          <v-chip v-else-if="item.llm_calls" size="x-small" color="warning" variant="tonal">단가 없음</v-chip>
           <span v-else class="text-caption text-medium-emphasis">-</span>
+        </template>
+        <template #item.user_kind="{ item }">
+          <span class="text-caption">{{ kindName(item.user_kind) }}</span>
+          <v-chip v-if="item.chosen_model" size="x-small" variant="outlined" class="ml-1" title="사용자가 고른 모델">
+            {{ item.chosen_model.split(':').slice(1).join(':') }}
+          </v-chip>
         </template>
         <template #item.duration_ms="{ item }">{{ item.duration_ms ?? '-' }} ms</template>
       </v-data-table>
@@ -156,9 +193,14 @@
                 <v-chip size="small" variant="tonal" prepend-icon="mdi-arrow-down">입력 {{ num(detail.run.total_input_tokens) }}</v-chip>
                 <v-chip size="small" variant="tonal" prepend-icon="mdi-arrow-up">출력 {{ num(detail.run.total_output_tokens) }}</v-chip>
                 <v-chip v-if="detail.run.llm_calls === 0" size="small" variant="tonal">LLM 호출 없음</v-chip>
-                <v-chip v-else-if="detail.run.unpriced_llm_calls === 0" size="small" variant="tonal" prepend-icon="mdi-currency-krw">{{ won(detail.run.total_cost_krw) }}</v-chip>
-                <v-chip v-else-if="detail.run.total_cost_usd !== null" size="small" variant="tonal" prepend-icon="mdi-currency-usd">{{ usd(detail.run.total_cost_usd) }}</v-chip>
-                <v-chip v-else size="small" color="warning" variant="tonal">단가 확인 필요</v-chip>
+                <v-chip v-else-if="detail.run.total_cost_usd !== null" size="small" variant="tonal" prepend-icon="mdi-cash">
+                  {{ costText(detail.run.total_cost_usd, detail.run.total_cost_krw) }}
+                </v-chip>
+                <v-chip v-else size="small" color="warning" variant="tonal">단가 없음</v-chip>
+                <v-chip v-if="detail.run.user_kind" size="small" variant="outlined">{{ kindName(detail.run.user_kind) }}</v-chip>
+                <v-chip v-if="detail.run.chosen_model" size="small" variant="outlined" title="사용자가 고른 모델">
+                  고른 모델 {{ detail.run.chosen_model }}
+                </v-chip>
               </div>
             </v-col>
             <v-col cols="12" md="7">
@@ -188,7 +230,7 @@
                       <template v-if="s.kind === 'llm'">
                         <dt>토큰 (입/출)</dt>
                         <dd>{{ s.input_tokens ?? '미제공' }} / {{ s.output_tokens ?? '미제공' }}</dd>
-                        <dt>비용</dt><dd>{{ s.cost_krw !== null ? won(s.cost_krw) : (s.cost_usd != null ? usd(s.cost_usd) : '단가 확인 필요') }}</dd>
+                        <dt>비용</dt><dd>{{ s.cost_usd != null ? costText(s.cost_usd, s.cost_krw) : '단가 없음' }}</dd>
                       </template>
                       <dt v-if="s.error">오류</dt><dd v-if="s.error" class="text-error">{{ s.error }}</dd>
                     </dl>
@@ -210,7 +252,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { AgentRuns, type AgentRunItem, type AgentStepItem, type AgentUsage } from '@/api/client';
+import {
+  AgentRuns,
+  type AgentRunItem,
+  type AgentStepItem,
+  type AgentUsage,
+  type AgentUsageRow,
+  type UsagePeriod,
+} from '@/api/client';
 import { formatDateTime } from '@/utils/format';
 
 const route = useRoute();
@@ -222,17 +271,25 @@ const showGraph = ref(false);
 const overviewEl = ref<HTMLElement | null>(null);
 const pathEl = ref<HTMLElement | null>(null);
 
-const period = ref<'today' | '7d' | '30d'>('7d');
+const period = ref<UsagePeriod>('today');
 const usage = ref<AgentUsage | null>(null);
-// 원화는 "LLM 호출이 있고 모두 원화로 계산됐을 때"만 보여 줌. 호출이 없거나 환율이 없으면 달러로 (₩0 방지)
-const usageKrwReady = computed(() => {
-  const rows = usage.value?.rows ?? [];
-  return rows.length > 0 && rows.every((r) => r.cost_krw !== null && r.unpriced_calls === 0);
-});
-// 달러로도 단가를 모르는 호출 수 (환율이 없을 때 합계에서 빠지는 것)
-const usageUsdUnknown = computed(() =>
-  (usage.value?.rows ?? []).reduce((a, r) => a + (r.cost_usd === null ? r.unpriced_calls : 0), 0),
-);
+// 묶음 기준 — 어느 묶음으로 봐도 비용 합은 같음
+const groupBy = ref<'rows' | 'by_model' | 'by_agent' | 'by_user_kind'>('rows');
+const usageItems = computed<AgentUsageRow[]>(() => (usage.value ? usage.value[groupBy.value] : []));
+const KIND_NAMES: Record<string, string> = { admin: '관리자', member: '회원', demo: '데모' };
+function kindName(k: string | null | undefined) {
+  return k ? (KIND_NAMES[k] ?? k) : '(구분 전 기록)';
+}
+// 비용은 항상 달러(단가표) + 환율이 있으면 원화를 함께 — 환율이 없어도 ₩0 으로 숨기지 않음
+function costText(usdValue: number | null | undefined, krw: string | number | null | undefined) {
+  if (usdValue == null) return '단가 없음';
+  return krw != null ? `${usd(usdValue)} · ${won(krw)}` : usd(usdValue);
+}
+function fxText(u: AgentUsage) {
+  if (!u.fx) return '환율 없음 · 달러로만 표시';
+  const rate = `₩${u.fx.rate.toLocaleString('ko-KR', { maximumFractionDigits: 2 })}`;
+  return u.fx.date ? `환율 ${rate} · 한국은행 ${u.fx.date} 기준` : `환율 ${rate} · ${u.fx.source}`;
+}
 
 const runs = ref<AgentRunItem[]>([]);
 const loading = ref(false);
@@ -241,19 +298,27 @@ const filter = reactive<{ route: string | null; status: string | null }>({ route
 const detailOpen = ref(false);
 const detail = ref<{ run: AgentRunItem; steps: AgentStepItem[]; path: string[] } | null>(null);
 
-const usageHeaders = [
-  { title: '에이전트', key: 'agent_id' },
-  { title: '모델', key: 'model' },
-  { title: '호출', key: 'calls', align: 'end' as const },
-  { title: '입력 토큰', key: 'input_tokens', align: 'end' as const },
-  { title: '출력 토큰', key: 'output_tokens', align: 'end' as const },
-  { title: '비용', key: 'cost_krw', align: 'end' as const },
-];
+const usageHeaders = computed(() => {
+  const lead = {
+    rows: [{ title: '기능 (에이전트)', key: 'agent_id' }, { title: '모델', key: 'model' }],
+    by_model: [{ title: '모델', key: 'model' }],
+    by_agent: [{ title: '기능 (에이전트)', key: 'agent_id' }],
+    by_user_kind: [{ title: '사용자 구분', key: 'user_kind' }],
+  }[groupBy.value];
+  return [
+    ...lead,
+    { title: '호출', key: 'calls', align: 'end' as const },
+    { title: '입력 토큰', key: 'input_tokens', align: 'end' as const },
+    { title: '출력 토큰', key: 'output_tokens', align: 'end' as const },
+    { title: '비용', key: 'cost', align: 'end' as const, sortable: false },
+  ];
+});
 const runHeaders = [
   { title: '시각', key: 'started_at', width: 160 },
   { title: '진입', key: 'entry', width: 90 },
   { title: '요청 요약', key: 'request_summary' },
   { title: '경로', key: 'route', width: 150 },
+  { title: '사용자', key: 'user_kind', width: 140 },
   { title: '상태', key: 'status', width: 170 },
   { title: '토큰 (입/출)', key: 'tokens', align: 'end' as const, sortable: false },
   { title: '비용', key: 'total_cost_krw', align: 'end' as const },

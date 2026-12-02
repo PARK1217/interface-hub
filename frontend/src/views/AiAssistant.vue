@@ -26,8 +26,8 @@
 
     <v-alert v-if="aiStatus && !aiStatus.configured" type="info" variant="tonal" density="compact" class="mb-4">
       LLM 키 미설정 → 키워드 매칭(TF-IDF)으로 과거 장애 사례 검색·템플릿 응답.
-      <code>backend/.env</code> 의 <code>AI_PROVIDER</code> + 해당 키 (Mistral/Anthropic/
-      HuggingFace/OpenAI) 를 채우면 자동으로 LLM 모드로 전환됩니다.
+      <code>backend/.env</code> 의 <code>AI_PROVIDER</code> + 해당 키 (OpenAI / Anthropic) 를 채우면
+      자동으로 LLM 모드로 전환됩니다.
     </v-alert>
 
     <!-- 검색·분석 단계 사유 (no_history / no_match / empty_question / scikit_missing) -->
@@ -87,7 +87,22 @@
             <v-icon icon="mdi-lightbulb-outline" size="x-small" class="mr-1" />
             <strong>권장 조치:</strong> {{ llmError.suggestion }}
           </div>
-          <div v-if="llmError.body_excerpt" class="mt-2">
+          <!-- 모든 모델이 실패 → 관리자가 허용한 다른 모델로 다시 묻기 (그 모델 하나만 시도) -->
+          <div v-if="retryModels.length" class="mt-2 d-flex flex-wrap align-center" style="gap: 6px">
+            <span class="text-caption mr-1">다른 모델로 다시 물어보기:</span>
+            <v-btn
+              v-for="m in retryModels"
+              :key="`${m.provider}:${m.model}`"
+              size="small"
+              variant="outlined"
+              prepend-icon="mdi-refresh"
+              :loading="loading"
+              @click="retryWith(m)"
+            >
+              {{ m.label }}<span class="ml-1 text-caption" style="opacity: 0.7">· {{ m.model }}</span>
+            </v-btn>
+          </div>
+          <div v-if="llmError.body_excerpt && auth.role === 'ADMIN'" class="mt-2">
             <v-expansion-panels flat variant="accordion">
               <v-expansion-panel>
                 <v-expansion-panel-title class="text-caption pa-2">
@@ -156,9 +171,42 @@
               </div>
             </div>
 
-            <div class="d-flex align-center mt-2">
+            <v-alert
+              v-if="userModels?.demo_budget?.exceeded"
+              type="info"
+              variant="tonal"
+              density="compact"
+              class="mt-2"
+            >
+              오늘 데모 AI 사용 한도(${{ userModels.demo_budget.limit_usd }})를 다 썼어요. 내일 다시 시도해 주세요 —
+              지금은 AI 없이 통계 표·과거 사례 검색 결과만 보여 드려요.
+            </v-alert>
+            <div class="d-flex align-center mt-2" style="gap: 8px">
               <v-spacer />
-              <v-btn color="primary" @click="ask" :loading="loading" :disabled="!question.trim()">
+              <!-- 모델 고르기 — 관리자가 허용한 모델만 (사용자 화면: 쉬운 이름 + 실제 이름 작게) -->
+              <v-select
+                v-if="userModels && userModels.models.length"
+                v-model="selectedModel"
+                :items="modelOptions"
+                item-title="title"
+                item-value="value"
+                density="compact"
+                variant="outlined"
+                hide-details
+                label="모델"
+                prepend-inner-icon="mdi-robot-outline"
+                style="max-width: 300px"
+                :disabled="loading"
+              >
+                <template #item="{ props: itemProps, item }">
+                  <v-list-item v-bind="itemProps" :title="item.raw.label" :subtitle="item.raw.sub" />
+                </template>
+                <template #selection="{ item }">
+                  <span>{{ item.raw.label }}</span>
+                  <span v-if="item.raw.sub" class="ml-1 text-caption text-medium-emphasis">· {{ item.raw.sub }}</span>
+                </template>
+              </v-select>
+              <v-btn color="primary" @click="ask()" :loading="loading" :disabled="!question.trim()">
                 <v-icon start icon="mdi-robot" /> 분석 요청
               </v-btn>
             </div>
@@ -193,7 +241,7 @@
               size="x-small"
               :color="lastMode === 'llm' ? 'success' : 'info'"
             >
-              {{ lastMode }}{{ lastProvider ? ` · ${lastProvider}` : '' }}
+              {{ lastMode }}{{ lastProvider ? ` · ${lastProvider}` : '' }}{{ lastModel ? ` · ${lastModel}` : '' }}
             </v-chip>
             <v-chip
               v-if="lastCached"
@@ -232,10 +280,10 @@
           <v-card-subtitle v-if="llmAttempts.length && lastMode === 'llm'" class="pt-0">
             <v-icon icon="mdi-information-outline" size="x-small" class="mr-1" />
             <span v-for="(a, i) in llmAttempts" :key="i" class="text-caption">
-              <strong>{{ a.provider }}</strong> ({{ a.status ? `HTTP ${a.status}` : kindLabel(a.kind) }})
+              <strong>{{ a.provider }}{{ a.model ? ` ${a.model}` : '' }}</strong> ({{ a.status ? `HTTP ${a.status}` : kindLabel(a.kind) }})
               <v-icon icon="mdi-arrow-right" size="x-small" class="mx-1" />
             </span>
-            <strong class="text-success">{{ lastProvider }}</strong> 성공
+            <strong class="text-success">{{ lastProvider }}{{ lastModel ? ` ${lastModel}` : '' }}</strong> 성공
           </v-card-subtitle>
           <v-card-text class="ai-answer-md" v-html="renderedAnswer" @click="handleAnswerClick" />
         </v-card>
@@ -364,13 +412,22 @@
 defineOptions({ name: 'AiAssistant' });
 
 import { computed, onMounted, reactive, ref } from 'vue';
-import { AI, type AiHistoryItem, type AiSuggestion } from '@/api/client';
+import {
+  AI,
+  type AiHistoryItem,
+  type AiSuggestion,
+  type ModelRefItem,
+  type UserModelItem,
+  type UserModels,
+} from '@/api/client';
+import { useAuthStore } from '@/stores/auth';
 import { formatDateTimeShort } from '@/utils/format';
 import { useRouter } from 'vue-router';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 
 const router = useRouter();
+const auth = useAuthStore();
 
 function drillIntoIncident(incidentId: number) {
   // case_lookup 결과의 유사 사례를 클릭하면 incidents 페이지에서
@@ -398,6 +455,7 @@ interface AnalysisNotePayload {
 
 interface LLMAttempt {
   provider: string;
+  model?: string | null;
   kind: string;
   status: number | null;
   title: string;
@@ -439,6 +497,41 @@ function handleAnswerClick(e: MouseEvent) {
 const cases = ref<{ incident_id: number; type: string; content: string; score: number }[]>([]);
 const lastMode = ref<'llm' | 'fallback' | null>(null);
 const lastProvider = ref<string | null>(null);
+const lastModel = ref<string | null>(null);
+// 모델 고르기 — null = 관리자 1순위 (기본)
+const userModels = ref<UserModels | null>(null);
+const selectedModel = ref<string | null>(null);
+const retryModels = ref<UserModelItem[]>([]);
+const modelOptions = computed(() => [
+  { value: null, title: userModels.value?.default_label ?? '기본', label: '기본 (관리자 1순위)',
+    sub: userModels.value?.default_label.replace(/^기본 · /, '') ?? '' },
+  ...(userModels.value?.models ?? []).map((m) => ({
+    value: `${m.provider}:${m.model}`, title: m.display, label: m.label, sub: m.model,
+  })),
+]);
+
+function parseModelKey(key: string | null): ModelRefItem | null {
+  if (!key) return null;
+  const i = key.indexOf(':');
+  return { provider: key.slice(0, i), model: key.slice(i + 1) };
+}
+
+async function loadUserModels() {
+  try {
+    userModels.value = (await AI.models()).data;
+    // 고른 모델이 허용 목록에서 빠졌으면 기본으로
+    if (selectedModel.value && !userModels.value.models.some((m) => `${m.provider}:${m.model}` === selectedModel.value)) {
+      selectedModel.value = null;
+    }
+  } catch {
+    userModels.value = null;
+  }
+}
+
+function retryWith(m: UserModelItem) {
+  selectedModel.value = `${m.provider}:${m.model}`;
+  ask();
+}
 const lastCached = ref(false);
 const lastIntent = ref<string | null>(null);
 const lastRepeated = ref(false);
@@ -460,7 +553,7 @@ onMounted(async () => {
   } catch {
     /* ignore */
   }
-  await loadSuggestions();
+  await Promise.all([loadSuggestions(), loadUserModels()]);
   // 히스토리 패널이 기본 펼침이라 데이터도 미리 로드
   if (showHistory.value) await loadHistory();
 });
@@ -496,6 +589,7 @@ function outcomeLabel(outcome: string): string {
     case 'no_match': return '유사 사례 없음';
     case 'scikit_missing': return '엔진 미설치';
     case 'llm_failed': return 'LLM 실패';
+    case 'budget_exceeded': return '데모 한도';
     default: return outcome;
   }
 }
@@ -530,6 +624,8 @@ function kindLabel(kind: string): string {
     case 'auth_failed': return 'API 키 인증 실패';
     case 'forbidden': return '모델 권한 부족';
     case 'model_not_found': return '모델 미발견';
+    case 'no_credit': return '크레딧(잔액) 부족';
+    case 'budget_exceeded': return '데모 하루 한도';
     // 프로바이더 일시 장애
     case 'rate_limited': return '요청 한도 초과';
     case 'server_error': return '프로바이더 서버 오류';
@@ -549,7 +645,8 @@ function kindLabel(kind: string): string {
 // kind 별 alert 색상 — 설정 오류는 운영자가 즉시 해결 가능 (warning),
 // 프로바이더 일시 장애는 시간 지나면 회복 (info), 네트워크/파싱은 환경 문제 (error).
 function llmErrorAlertType(kind: string): 'error' | 'warning' | 'info' {
-  if (['not_configured'].includes(kind)) return 'info';
+  if (['not_configured', 'budget_exceeded'].includes(kind)) return 'info';
+  if (kind === 'no_credit') return 'warning';
   if (['auth_failed', 'forbidden', 'model_not_found'].includes(kind)) return 'warning';
   if (['rate_limited', 'gateway_unreachable', 'server_error'].includes(kind)) return 'info';
   if (['timeout', 'network', 'parse_error', 'empty_response'].includes(kind)) return 'error';
@@ -566,6 +663,8 @@ function llmErrorIcon(kind: string): string {
   if (kind === 'empty_response') return 'mdi-comment-question-outline';
   if (kind === 'parse_error') return 'mdi-code-tags';
   if (kind === 'not_configured') return 'mdi-cog-off-outline';
+  if (kind === 'no_credit') return 'mdi-credit-card-off-outline';
+  if (kind === 'budget_exceeded') return 'mdi-cash-lock';
   return 'mdi-robot-confused-outline';
 }
 
@@ -677,20 +776,22 @@ async function ask() {
   loading.value = true;
   startProgress();
   try {
-    const res = await AI.ask(question.value);
+    const res = await AI.ask(question.value, 3, parseModelKey(selectedModel.value));
     answer.value = res.data.answer;
     cases.value = res.data.similar_cases;
     lastMode.value = (res.data.mode as 'llm' | 'fallback') ?? 'llm';
     lastProvider.value = res.data.provider ?? null;
+    lastModel.value = res.data.model ?? null;
+    retryModels.value = (res.data.retry_models as UserModelItem[] | undefined) ?? [];
     lastCached.value = !!res.data.cached;
     lastIntent.value = (res.data.intent as string | null) ?? 'general';
     lastRepeated.value = !!res.data.repeated_failure;
     llmError.value = (res.data.llm_error as LLMErrorPayload | null) ?? null;
     llmAttempts.value = (res.data.llm_attempts as LLMAttempt[] | undefined) ?? [];
     analysisNote.value = (res.data.analysis_note as AnalysisNotePayload | null) ?? null;
-    // 새 질문 후 히스토리 / 추천 모두 갱신 (popular 에 영향 가능)
+    // 새 질문 후 히스토리 / 추천 모두 갱신 (popular 에 영향 가능) + 데모 오늘 사용액
     if (showHistory.value) await loadHistory();
-    await loadSuggestions();
+    await Promise.all([loadSuggestions(), loadUserModels()]);
   } catch (e: any) {
     Object.assign(snack, {
       show: true,

@@ -223,6 +223,20 @@
           <template v-else>
             <v-alert v-if="rcaResult.llm_error" type="warning" variant="tonal" density="compact" class="mb-3">
               <strong>{{ rcaResult.llm_error.title }}</strong> — {{ rcaResult.llm_error.detail }}
+              <!-- 모든 모델이 실패 → 관리자가 허용한 다른 모델로 다시 분석 (그 모델 하나만 시도) -->
+              <div v-if="rcaResult.retry_models?.length" class="mt-2 d-flex flex-wrap align-center ga-2">
+                <span class="text-caption">다른 모델로 다시 분석:</span>
+                <v-btn
+                  v-for="m in rcaResult.retry_models"
+                  :key="`${m.provider}:${m.model}`"
+                  size="small"
+                  variant="outlined"
+                  prepend-icon="mdi-refresh"
+                  @click="rcaTarget && analyze(rcaTarget, m)"
+                >
+                  {{ m.label }}<span class="ml-1 text-caption" style="opacity: 0.7">· {{ m.model }}</span>
+                </v-btn>
+              </div>
             </v-alert>
             <div class="ai-answer-md" v-html="rcaHtml" @click="onAnswerClick" />
             <div class="text-caption text-medium-emphasis mt-3">
@@ -253,7 +267,14 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { AI, Incidents, type AiAnswer, type CallLogItem, type IncidentItem } from '@/api/client';
+import {
+  AI,
+  Incidents,
+  type AiAnswer,
+  type CallLogItem,
+  type IncidentItem,
+  type ModelRefItem,
+} from '@/api/client';
 import { formatDateTime } from '@/utils/format';
 import { useAuthStore } from '@/stores/auth';
 import { useRoute, useRouter } from 'vue-router';
@@ -313,13 +334,13 @@ const rcaHtml = computed(() =>
   rcaResult.value ? DOMPurify.sanitize(marked.parse(rcaResult.value.answer, { async: false, gfm: true, breaks: true }) as string) : '',
 );
 
-async function analyze(item: IncidentItem) {
+async function analyze(item: IncidentItem, model: ModelRefItem | null = null) {
   rcaTarget.value = item;
   rcaResult.value = null;
   rcaDialog.value = true;
   rcaLoadingId.value = item.id;
   try {
-    const res = await AI.rca(item.id);
+    const res = await AI.rca(item.id, model ? { provider: model.provider, model: model.model } : null);
     rcaResult.value = res.data;
   } catch {
     rcaDialog.value = false;

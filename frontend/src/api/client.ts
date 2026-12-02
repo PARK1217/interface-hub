@@ -259,9 +259,31 @@ export interface AiSuggestion {
 // 90초 안에도 응답 없으면 백엔드 LLM timeout(kind='timeout') 응답이 정상 도착함.
 const AI_ASK_TIMEOUT_MS = 90_000;
 
+// 사용자가 고르는 AI 모델 (관리자가 허용한 것만) — 사용자 화면엔 쉬운 이름 + 실제 이름 (display: 「빠른 답 · gpt-6-luna」)
+export interface ModelRefItem {
+  provider: string;
+  model: string;
+}
+export interface UserModelItem extends ModelRefItem {
+  label: string;
+  display: string;
+}
+export interface DemoBudget {
+  limit_usd: number | null;
+  used_usd: number;
+  exceeded: boolean;
+}
+export interface UserModels {
+  default_label: string;
+  models: UserModelItem[];
+  user_kind: string | null;
+  demo_budget: DemoBudget | null;
+}
+
 export const AI = {
-  ask: (question: string, top_k = 3) =>
-    api.post('/ai/ask', { question, top_k }, { timeout: AI_ASK_TIMEOUT_MS }),
+  ask: (question: string, top_k = 3, model: ModelRefItem | null = null) =>
+    api.post('/ai/ask', { question, top_k, model }, { timeout: AI_ASK_TIMEOUT_MS }),
+  models: () => api.get<UserModels>('/ai/models'),
   anomaly: (interfaceId: number) => api.get(`/ai/anomaly/${interfaceId}`),
   status: () => api.get<{ configured: boolean; provider: string; model: string | null }>('/ai/status'),
   popular: (days = 14, limit = 10) =>
@@ -270,8 +292,8 @@ export const AI = {
     api.get<AiHistoryItem[]>('/ai/my-history', { params: { limit, include_failed } }),
   suggestions: (limit = 4) => api.get<AiSuggestion[]>('/ai/suggestions', { params: { limit } }),
   // 장애 원인 분석 에이전트 (읽기 전용 — 재처리·해결 처리는 하지 않음)
-  rca: (incidentId: number) =>
-    api.post<AiAnswer>('/ai/rca', { incident_id: incidentId }, { timeout: AI_ASK_TIMEOUT_MS }),
+  rca: (incidentId: number, model: ModelRefItem | null = null) =>
+    api.post<AiAnswer>('/ai/rca', { incident_id: incidentId, model }, { timeout: AI_ASK_TIMEOUT_MS }),
 };
 
 export interface AiAnswer {
@@ -284,7 +306,9 @@ export interface AiAnswer {
   route: string | null;
   run_id: string | null;
   similar_cases: { incident_id: number; score: number; content: string; type: string }[];
-  llm_error: { title: string; detail: string; suggestion: string } | null;
+  llm_error: { kind?: string; title: string; detail: string; suggestion: string } | null;
+  // 모든 모델이 실패했을 때 — 다른 모델로 다시 물어보기 버튼 (관리자가 허용한 것만)
+  retry_models?: UserModelItem[];
 }
 
 export interface PercentileRow {
@@ -446,13 +470,15 @@ export interface AgentRunItem {
   finished_at: string | null;
   entry: string;
   user_ref: string | null;
+  user_kind: string | null; // admin | member | demo
+  chosen_model: string | null; // 사용자가 고른 모델 ("openai:gpt-6-luna"), 없으면 관리자 1순위
   request_summary: string | null;
   route: string | null;
   status: string;
   outcome: string | null;
   total_input_tokens: number;
   total_output_tokens: number;
-  total_cost_krw: string;
+  total_cost_krw: string | null; // = 달러 × 기준 환율 (환율·단가가 없으면 null)
   duration_ms: number | null;
   llm_calls: number;
   unpriced_llm_calls: number;
@@ -480,8 +506,9 @@ export interface AgentStepItem {
 }
 
 export interface AgentUsageRow {
-  agent_id: string | null;
-  model: string | null;
+  agent_id?: string | null;
+  model?: string | null;
+  user_kind?: string | null;
   calls: number;
   input_tokens: number;
   output_tokens: number;
@@ -490,21 +517,83 @@ export interface AgentUsageRow {
   cost_usd: number | null;
 }
 
+export interface FxInfo {
+  rate: number;
+  date: string | null; // 환율 기준일 (ECOS). .env 고정값이면 null
+  source: string;
+}
+
+export type UsagePeriod = 'today' | 'month' | '7d' | '30d';
+
 export interface AgentUsage {
   period: string;
   since: string;
   runs: number;
   rows: AgentUsageRow[];
+  by_model: AgentUsageRow[];
+  by_agent: AgentUsageRow[];
+  by_user_kind: AgentUsageRow[];
   total_input_tokens: number;
   total_output_tokens: number;
-  total_cost_krw: string;
+  total_cost_krw: string | null;
   total_cost_usd: number;
+  unpriced_calls: number;
+  fx: FxInfo | null;
+  demo_budget: DemoBudget | null;
 }
 
 export const AgentRuns = {
   list: (params: Record<string, unknown> = {}) => api.get<AgentRunItem[]>('/agent-runs', { params }),
   get: (runId: string) =>
     api.get<{ run: AgentRunItem; steps: AgentStepItem[]; path: string[] }>(`/agent-runs/${runId}`),
-  usage: (period: 'today' | '7d' | '30d') => api.get<AgentUsage>('/agent-runs/usage', { params: { period } }),
+  usage: (period: UsagePeriod) => api.get<AgentUsage>('/agent-runs/usage', { params: { period } }),
   graph: () => api.get<{ mermaid: string; labels: Record<string, string> }>('/agent-runs/graph'),
+};
+
+// ---------------------------------------------------------------------------
+// AI 모델 설정 (관리자) — 작업 종류별 1·2순위 · 키 상태 · 사용자에게 보여 줄 모델
+// ---------------------------------------------------------------------------
+export interface ModelCheck extends ModelRefItem {
+  ok: boolean;
+  kind: string; // ok | no_key | auth | credit | not_found | timeout | rate_limit | empty | error
+  reason: string;
+  detail?: string;
+  latency_ms?: number;
+  checked_at: string;
+}
+export interface ModelCatalogItem extends ModelRefItem {
+  label: string;
+  demo: boolean;
+  input_per_1m_usd: number | null;
+  output_per_1m_usd: number | null;
+  key_configured: boolean;
+}
+export interface ModelLevel {
+  level: 'fast' | 'balanced' | 'top';
+  label: string;
+  agents: string;
+  saved: ModelRefItem[] | null;
+  effective: ModelRefItem[];
+  default_chain: ModelRefItem[];
+  checks: (ModelCheck | null)[];
+}
+export interface AiModelsView {
+  levels: ModelLevel[];
+  catalog: ModelCatalogItem[];
+  providers: { provider: string; key_configured: boolean }[];
+  user_models: (UserModelItem & { demo: boolean; check: ModelCheck | null })[];
+  updated_at: string | null;
+  can_edit: boolean;
+  is_demo_account: boolean;
+  demo_daily_budget_usd: number | null;
+}
+
+export const AiModels = {
+  get: () => api.get<AiModelsView>('/admin/ai-models'),
+  check: (ref: ModelRefItem, force = false) =>
+    api.post<ModelCheck>('/admin/ai-models/check', { ...ref, force }, { timeout: 60_000 }),
+  save: (chains: Record<string, ModelRefItem[]> | null) =>
+    api.put<AiModelsView>('/admin/ai-models', { chains }, { timeout: 120_000 }),
+  saveUserModels: (models: ModelRefItem[]) =>
+    api.put<AiModelsView>('/admin/ai-models/user-models', { models }, { timeout: 120_000 }),
 };
