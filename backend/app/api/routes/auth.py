@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -123,6 +124,35 @@ def login(
         session_version=user.session_version,
     )
     record_audit(db, actor=user, action="auth.login", request=request)
+    return LoginResponse(access_token=token, expires_at=exp, user=UserOut.model_validate(user))
+
+
+class DemoLoginRequest(BaseModel):
+    account: str = "admin"   # 공개 데모 계정 이름 (AI_DEMO_USERNAMES 안에서만)
+
+
+@router.post("/demo", response_model=LoginResponse)
+def demo_login(payload: DemoLoginRequest, request: Request, db: Session = Depends(get_db)) -> LoginResponse:
+    """/demo 진입 — 로그인 화면에 비밀번호가 공개된 데모 계정으로 바로 로그인 (다른 포트폴리오 서비스와 같은 방식).
+
+    데모 계정(AI_DEMO_USERNAMES)만 허용하고, 그 밖의 계정은 404. DEMO_LOGIN_ENABLED=0 이면 끔.
+    데모 계정의 AI 사용은 싼 모델 · 하루 비용 상한이 그대로 적용됨.
+    """
+    s = get_settings()
+    names = [x.strip().lower() for x in (s.ai_demo_usernames or "").split(",") if x.strip()]
+    account = (payload.account or "admin").strip().lower()
+    if not s.demo_login_enabled or account not in names:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "데모 로그인을 쓸 수 없습니다.")
+    user = db.scalars(select(User).where(User.username == account)).first()
+    if user is None or user.disabled_at is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "데모 계정이 없습니다. 관리자에게 문의해 주세요.")
+    user.last_login_at = now_kst()
+    db.commit()
+    db.refresh(user)
+    token, exp = create_access_token(
+        user_id=user.id, username=user.username, role=user.role.value, session_version=user.session_version,
+    )
+    record_audit(db, actor=user, action="auth.demo_login", request=request)
     return LoginResponse(access_token=token, expires_at=exp, user=UserOut.model_validate(user))
 
 

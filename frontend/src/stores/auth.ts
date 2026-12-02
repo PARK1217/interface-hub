@@ -62,6 +62,17 @@ export const useAuthStore = defineStore('auth', {
       localStorage.removeItem('noahub_expires');
     },
 
+    /** /demo 진입 — 공개 데모 계정으로 바로 로그인 (비밀번호 없이, 서버가 데모 계정만 허용) */
+    async demoLogin(account = 'admin') {
+      const res = await api.post('/auth/demo', { account });
+      this.token = res.data.access_token;
+      this.user = res.data.user;
+      this.expiresAt = res.data.expires_at;
+      localStorage.setItem('noahub_token', this.token!);
+      localStorage.setItem('noahub_user', JSON.stringify(this.user));
+      localStorage.setItem('noahub_expires', this.expiresAt!);
+    },
+
     async logout() {
       try {
         if (this.token) await api.post('/auth/logout');

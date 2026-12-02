@@ -3,6 +3,8 @@ import { useAuthStore } from '@/stores/auth';
 
 const routes = [
   { path: '/login', component: () => import('@/views/Login.vue'), meta: { public: true, title: '로그인' } },
+  // /demo — 관리자 데모 계정으로 바로 로그인 (/demo?as=operator · viewer 도 가능)
+  { path: '/demo', component: () => import('@/views/DemoEntry.vue'), meta: { public: true, title: '데모' } },
   { path: '/', redirect: '/dashboard' },
   { path: '/dashboard', component: () => import('@/views/Dashboard.vue'), meta: { title: '대시보드' } },
   { path: '/topology', component: () => import('@/views/Topology.vue'), meta: { title: '토폴로지' } },

@@ -1,10 +1,10 @@
 <template>
   <v-app>
     <v-main class="login-bg">
-      <div class="d-flex justify-center align-center" style="min-height: 100vh">
-        <v-card width="500" class="pa-2 login-card" elevation="8">
+      <div class="d-flex justify-center align-center login-wrap">
+        <v-card width="100%" max-width="500" class="pa-2 login-card" elevation="8">
           <v-card-title class="d-flex align-center pa-4">
-            <v-icon icon="mdi-hub" size="36" color="primary" class="mr-3" />
+            <v-icon icon="mdi-hub" size="36" color="teal-darken-1" class="mr-3" />
             <div>
               <div class="text-h5">Interface Hub</div>
               <div class="text-caption text-medium-emphasis">보험사 인터페이스 통합 관제</div>
@@ -16,31 +16,29 @@
             <!-- 문서 링크 — 평가관이 로그인 전에 먼저 확인할 수 있게 최상단 배치 -->
             <div class="doc-links mb-4">
               <div class="text-subtitle-2 mb-2 d-flex align-center">
-                <v-icon icon="mdi-book-open-page-variant-outline" size="small" color="primary" class="mr-1" />
+                <v-icon icon="mdi-book-open-page-variant-outline" size="small" color="teal-darken-2" class="mr-1" />
                 평가관 안내 — 먼저 문서를 확인해주세요
               </div>
-              <div class="d-flex" style="gap: 10px">
+              <div class="doc-btns">
                 <v-btn
-                  color="primary"
+                  color="teal-darken-2"
                   variant="flat"
                   size="large"
                   prepend-icon="mdi-file-pdf-box"
                   :href="proposalHref"
                   target="_blank"
                   rel="noopener"
-                  style="flex: 1"
                 >
                   기획서 (PDF)
                 </v-btn>
                 <v-btn
-                  color="info"
+                  color="blue-grey-darken-1"
                   variant="flat"
                   size="large"
                   prepend-icon="mdi-file-document-outline"
                   :href="developmentHref"
                   target="_blank"
                   rel="noopener"
-                  style="flex: 1"
                 >
                   개발 문서 (HTML)
                 </v-btn>
@@ -244,17 +242,32 @@ async function onSubmit() {
 </script>
 
 <style scoped>
+/* 관제(모니터링) 서비스 톤 — 어두운 남회색 단색 + 청록 포인트 (다온뱅크의 파란 그라데이션과 구분) */
 .login-bg {
-  background: linear-gradient(135deg, #1f3a93 0%, #4b6587 100%);
+  background: #1b2530;
+}
+.login-wrap {
+  min-height: 100vh;
+  padding: 16px;
 }
 .login-card {
   border-radius: 12px;
+  border-top: 4px solid #14b8a6;
 }
 /* 문서 링크 박스 — 평가관 첫 시선에 강조 */
+/* 문서 버튼 두 개 — 넓으면 나란히, 좁은 화면(≈400px 이하)에선 위아래로 (글자가 잘리지 않게) */
+.doc-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.doc-btns > * {
+  flex: 1 1 180px;
+}
 .doc-links {
   padding: 12px 14px;
-  background: rgba(25, 118, 210, 0.06);
-  border: 1px solid rgba(25, 118, 210, 0.2);
+  background: rgba(20, 184, 166, 0.07);
+  border: 1px solid rgba(20, 184, 166, 0.3);
   border-radius: 8px;
 }
 
