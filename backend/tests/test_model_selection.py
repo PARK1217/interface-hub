@@ -425,3 +425,13 @@ def test_ai_model_applies_only_to_own_provider(monkeypatch):
     monkeypatch.setattr(legacy, "get_settings", lambda: s)
     assert agent_llm.model_name_for("openai", "balanced") == "gpt-6-luna"
     assert agent_llm.model_name_for("anthropic", "balanced") == "claude-haiku-5-5"
+
+
+def test_fx_reads_saved_rate_right_after_boot(sqlite_db, monkeypatch):
+    # 막 켜진 서버(가동 시간 10분 미만)에서도 저장값을 읽어야 함 — CI 에서 '시각 0' 캐시가 안 읽히던 문제
+    monkeypatch.setattr(fx.time, "monotonic", lambda: 5.0)
+    monkeypatch.setattr(fx, "get_settings", lambda: Settings(usd_krw_rate=None))
+    fx.clear_cache()
+    with sqlite_db() as db:
+        fx.save_rate(db, date(2026, 12, 2), Decimal("1324.7"))
+    assert fx.current_rate()["date"] == "2026-12-02"

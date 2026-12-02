@@ -25,7 +25,7 @@ ECOS_URL = "https://ecos.bok.or.kr/api/StatisticSearch/{key}/json/kr/1/20/731Y00
 SOURCE = "한국은행 ECOS"
 _CACHE_SECONDS = 600
 
-_cache: dict[str, Any] = {"value": None, "t": 0.0}
+_cache: dict[str, Any] = {"value": None, "t": None}  # t=None: 아직 읽지 않음 (0 을 쓰면 막 켜진 서버에서 10분 동안 안 읽힘)
 
 
 def parse_ecos(data: dict[str, Any]) -> tuple[date, Decimal] | None:
@@ -72,7 +72,7 @@ def save_rate(db, rate_date: date, usd_krw: Decimal) -> None:
         row.usd_krw = usd_krw
         row.fetched_at = now_kst()
     db.commit()
-    _cache["t"] = 0.0
+    _cache["t"] = None
 
 
 async def refresh_rate() -> bool:
@@ -113,7 +113,7 @@ def _latest_saved() -> dict[str, Any] | None:
 
 def saved_rate() -> dict[str, Any] | None:
     """마지막 저장값(ECOS). 10분 기억."""
-    if time.monotonic() - _cache["t"] >= _CACHE_SECONDS:
+    if _cache["t"] is None or time.monotonic() - _cache["t"] >= _CACHE_SECONDS:
         _cache.update(value=_latest_saved(), t=time.monotonic())
     return _cache["value"]
 
@@ -134,4 +134,4 @@ def current_rate_value() -> float | None:
 
 
 def clear_cache() -> None:
-    _cache.update(value=None, t=0.0)
+    _cache.update(value=None, t=None)

@@ -135,7 +135,7 @@ def parse_user_labels(value: Any) -> dict[str, str]:
 
 # ---------- 저장값 (메모리 + app_settings) ----------------------------------------------
 
-_state: dict[str, Any] = {"chains": {}, "user_models": [], "labels": {}, "updated_at": None, "loaded_at": 0.0}
+_state: dict[str, Any] = {"chains": {}, "user_models": [], "labels": {}, "updated_at": None, "loaded_at": None}
 
 
 def _load(db) -> None:
@@ -175,7 +175,7 @@ def load_settings(db) -> None:
 
 async def refresh(force: bool = False) -> None:
     """요청 시작 때 부름. 30초가 지났으면 DB 에서 다시 읽음 (여러 워커가 같은 값을 쓰게)."""
-    if not force and time.monotonic() - _state["loaded_at"] < RELOAD_SECONDS:
+    if not force and _state["loaded_at"] is not None and time.monotonic() - _state["loaded_at"] < RELOAD_SECONDS:
         return
 
     def _do():
