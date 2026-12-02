@@ -79,6 +79,7 @@ def test_mask_and_cap():
     for leaked in ("corp.co.kr", "1234-5678", "123-456789", "abc.def", "sk-ant-abcdefgh"):
         assert leaked not in s
     assert "2026-12-02" in llm_calls.mask("날짜 2026-12-02 는 그대로")  # 날짜를 계좌로 가리지 않음
+    assert "U9a0LN0" not in llm_calls.mask("Rate limit reached for gpt-6-luna in organization org-U9a0LN02pRKxjvyu")
     text, cut = llm_calls.cap("가" * 30000)  # 90KB
     assert cut and len(text.encode()) <= llm_calls.RAW_MAX_BYTES + 40 and "잘림" in text
     assert llm_calls.cap("짧음") == ("짧음", False)

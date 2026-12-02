@@ -602,3 +602,50 @@ export const AiModels = {
   saveUserModels: (models: (ModelRefItem & { label?: string })[]) =>
     api.put<AiModelsView>('/admin/ai-models/user-models', { models }, { timeout: 120_000 }),
 };
+
+// ---------------------------------------------------------------------------
+// AI 호출 기록 (관리자) — 호출(시도) 1번씩
+// ---------------------------------------------------------------------------
+export interface LlmCallRow {
+  id: string;
+  ts: string;
+  run_id: string | null;
+  feature: string; // chat | incident | model_check
+  agent: string | null;
+  owner_type: string | null; // admin | member | demo | system
+  provider: string | null;
+  model: string | null;
+  rank: number;
+  status: 'ok' | 'error';
+  error_code: string | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cost_usd: number | null;
+  cost_krw: string | null;
+  latency_ms: number | null;
+  raw_kept: boolean;
+  truncated: boolean;
+}
+export interface LlmCallDetail extends LlmCallRow {
+  step_id: string | null;
+  response_model: string | null;
+  settings: Record<string, unknown> | null;
+  system_hash: string | null;
+  system_prompt: string | null;
+  system_first_seen: string | null;
+  user_text: string | null;
+  user_chars: number | null;
+  context_refs: { tools?: { tool: string; chars: number | null; error: boolean }[]; sources?: { incident_id: number; score: number }[] } | null;
+  output_text: string | null;
+  output_chars: number | null;
+  raw_purged_at: string | null;
+  error_message: string | null;
+  cache_tokens: number | null;
+  run_calls: { id: string; agent: string | null; model: string | null; rank: number; status: string }[];
+}
+export const LlmCalls = {
+  list: (params: Record<string, unknown> = {}) =>
+    api.get<{ items: LlmCallRow[]; total: number; raw_keep_days: number }>('/llm-calls', { params }),
+  get: (id: string) => api.get<LlmCallDetail>(`/llm-calls/${id}`),
+  byStep: (stepId: string) => api.get<{ id: string }>(`/llm-calls/by-step/${stepId}`),
+};

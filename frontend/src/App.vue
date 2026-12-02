@@ -240,6 +240,8 @@ const routes = [
   { path: '/agent-runs', title: '에이전트 실행 기록', icon: 'mdi-timeline-text-outline', auditorOnly: true },
   // 알림 룰은 ADMIN 만 (전역 정책)
   { path: '/alert-rules', title: '알림 룰', icon: 'mdi-bell-cog-outline', adminOnly: true },
+  // AI 호출 하나하나 (보낸 것·받은 것·출처·결과) — ADMIN 만
+  { path: '/llm-calls', title: 'AI 호출 기록', icon: 'mdi-message-text-clock-outline', adminOnly: true },
   // AI 모델 1·2순위 · 키 상태 · 사용자에게 보여 줄 모델 (ADMIN — 저장은 지정 계정만)
   { path: '/ai-models', title: 'AI 모델 설정', icon: 'mdi-tune-variant', adminOnly: true },
   // 사용자 관리는 ADMIN 만

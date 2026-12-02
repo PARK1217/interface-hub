@@ -240,6 +240,13 @@
                         <dt>비용</dt><dd>{{ s.cost_usd != null ? costText(s.cost_usd, s.cost_krw) : '단가 없음' }}</dd>
                       </template>
                       <dt v-if="s.error">오류</dt><dd v-if="s.error" class="text-error">{{ s.error }}</dd>
+                      <template v-if="s.kind === 'llm' && isAdmin">
+                        <dt>AI 호출</dt>
+                        <dd>
+                          <v-btn size="x-small" variant="tonal" prepend-icon="mdi-message-text-clock-outline"
+                                 @click="openCall(s.step_id)">보낸 것·받은 것 보기</v-btn>
+                        </dd>
+                      </template>
                     </dl>
                   </v-expansion-panel-text>
                 </v-expansion-panel>
@@ -260,6 +267,7 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
+  LlmCalls,
   AgentRuns,
   type AgentRunItem,
   type AgentStepItem,
@@ -459,6 +467,15 @@ async function openRun(runId: string) {
 }
 function onRowClick(_e: unknown, row: { item: AgentRunItem }) {
   openRun(row.item.run_id);
+}
+// LLM 단계 → 「AI 호출 기록」 상세 (관리자만)
+async function openCall(stepId: string) {
+  try {
+    const { id } = (await LlmCalls.byStep(stepId)).data;
+    router.push({ path: '/llm-calls', query: { call: id } });
+  } catch {
+    /* 기록 전 실행(공통 작업 8 이전)은 호출 기록이 없음 */
+  }
 }
 function closeRun() {
   detailOpen.value = false;

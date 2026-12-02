@@ -109,6 +109,9 @@
               <v-icon icon="mdi-information-outline" size="x-small" />
               평가용 데모 계정 — 카드 클릭 시 자동 입력 후 로그인
             </div>
+            <div class="text-caption text-medium-emphasis mb-2">
+              AI 호출 기록은 점검을 위해 원문 최대 30일, 숫자는 계속 보관합니다 (데모 계정의 AI 질문·답변).
+            </div>
 
             <div class="demo-grid">
               <div

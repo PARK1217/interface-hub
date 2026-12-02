@@ -38,6 +38,7 @@ _MASKS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"(?i)bearer\s+[A-Za-z0-9._\-+/=]+"), "Bearer [가림]"),
     (re.compile(r"(?i)\b(api[_-]?key|secret|password|passwd|token)\s*[:=]\s*\S+"), r"\1=[가림]"),
     (re.compile(r"\b(sk|sk-ant|sk-proj)-[A-Za-z0-9_\-]{8,}"), "[키 가림]"),
+    (re.compile(r"\b(org|proj|acct)[-_][A-Za-z0-9]{10,}"), r"\1-[계정 id 가림]"),  # OpenAI 조직·프로젝트 id
     (re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"), "[이메일 가림]"),
     (re.compile(r"\b\d{6}-?[1-4]\d{6}\b"), "[주민번호 가림]"),
     (re.compile(r"\b01[016789][-\s]?\d{3,4}[-\s]?\d{4}\b"), "[전화번호 가림]"),

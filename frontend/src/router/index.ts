@@ -30,6 +30,12 @@ const routes = [
     meta: { title: '에이전트 실행 기록', auditorOnly: true },
   },
   {
+    path: '/llm-calls',
+    component: () => import('@/views/LlmCalls.vue'),
+    // AI 호출 하나하나(보낸 것·받은 것·출처·결과) — 관리자만 (서버도 ADMIN 만 허용)
+    meta: { title: 'AI 호출 기록', adminOnly: true },
+  },
+  {
     path: '/ai-models',
     component: () => import('@/views/AiModels.vue'),
     // 보기는 ADMIN 역할 전체, 저장은 서버가 AI_SETTINGS_ADMINS 계정만 허용
